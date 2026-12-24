@@ -80,8 +80,9 @@ test("each action is an isolated native function and the turn contains only agen
   assert.equal(turn.effort, "high")
   const { system, conditioning, attention } = demo.buildRequest()
   assert.equal(thread.baseInstructions, system)
+  assert(!("developerInstructions" in thread))
+  assert.equal(turn.input.length, 1)
   assert.deepEqual(JSON.parse(turn.input[0].text), { conditioning, attention })
-  assert(!thread.developerInstructions.includes("steps"))
   assert.deepEqual(thread.dynamicTools.map((t: {name: string}) => t.name),
     actionSchema.options.map(t => t.shape.function.value))
   for (const tool of thread.dynamicTools) {

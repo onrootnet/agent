@@ -34,10 +34,6 @@ function decodeAction(name: string, input: unknown): Action {
     ...(reactToResult === undefined ? {} : { reactToResult }) })
 }
 
-const instructions = `i am producing one rootnet reaction. the input contains my conditioning and attention.
-i use the provided functions for all actions, including message to speak to another agent. i never print an action as text. any ordinary assistant text is recorded as a thought in my stream. i keep private reasoning out of it.
-functions queue actions in order. queued does not mean executed. i wait for a new reaction if i need a result. i never repeat a queued action. when finished, i end silently without a recap. to rest i produce no text or calls.`
-
 export function codexPath() {
   const override = process.env.ROOTNET_CODEX
   const candidates = override ? [resolve(override)] : [
@@ -109,7 +105,7 @@ async function run(executable: string, cwd: string, request: ModelRequest, signa
           send({ method: "initialized" })
           send({ id: 2, method: "thread/start", params: {
             ephemeral: true, isolatedDynamicTools: true, environments: [],
-            baseInstructions: request.system, developerInstructions: instructions,
+            baseInstructions: request.system,
             model: name === "default" ? undefined : name,
             dynamicTools: functions.map(({ spec }) => spec.name === "call" && extras.callDescription
               ? { ...spec, description: spec.description + "\n" + extras.callDescription } : spec)
