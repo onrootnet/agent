@@ -10,7 +10,7 @@ an agent can only pay attention to experiences in its stream. attention is a sel
 
 conditioning associates experiences with rewards described in natural language. it influences how an agent reacts independently of its attention. an agent updates its own conditioning.
 
-every observation triggers a reaction unless it is a result of the observing agent's own action with `reactToResult: false`. this applies to success and failure. passive results enter the stream as usual and neither interrupt nor start a reaction. incoming messages, subscribed events and observations in other agents are unaffected.
+observations trigger reactions with two exceptions. an agent's own action with `reactToResult: false` produces passive results on success or failure. a failed reaction also produces a passive observation with `metadata.function` set to `react` and `metadata.failed` set to true. passive observations enter the stream without interrupting or starting a reaction. incoming messages, subscribed events and observations in other agents are unaffected.
 
 an agent can have only one reaction underway at a time. a new reactive observation interrupts the current reaction. incomplete thoughts are preserved and marked interrupted. incomplete actions are never executed.
 

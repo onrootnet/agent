@@ -95,6 +95,54 @@ test("interrupt preserves the partial thought and waits for iterator teardown", 
   assert.deepEqual(agent.tools, [])
 })
 
+test("a failed reaction rests and the next request sees the partial thought and error", async t => {
+  const requests: ModelRequest[] = []
+  const errors: unknown[] = []
+  const runtime = new AgentRuntime({
+    onError: error => errors.push(error),
+    async *streamModel(request) {
+      requests.push(request)
+      if (requests.length === 1) {
+        yield { type: "thoughtDelta", text: "unfinished" }
+        throw Error("provider offline\nrequest details")
+      }
+    }
+  })
+  t.after(() => runtime.stop())
+  const me = runtime.create(folder(t), [natural()])
+  me.act({ function: "create", args: [ai()] })
+  const agent = runtime.get("@me/@π")
+  me.act({ function: "listen", args: { event: agent.address + "/events/react/end" } })
+  await runtime.idle()
+  assert.equal(requests.length, 1)
+  assert.equal(errors.length, 1)
+  assert.equal(agent.stream.length, 3)
+  assert.equal(agent.stream.read(1).metadata.interrupted, true)
+  const failure = agent.stream.read(2)
+  assert.equal(failure.metadata.function, "react")
+  assert.equal(failure.metadata.failed, true)
+  assert.deepEqual(failure.content, { error: "provider offline" })
+  assert.deepEqual(last(me).content, { failed: true, interrupted: false, error: "provider offline" })
+
+  agent.observe("continue")
+  await runtime.idle()
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[1]!.attention.slice(1).map(e => e.content),
+    ["unfinished", { error: "provider offline" }, "continue"])
+  assert.equal(agent.stream.length, 4)
+})
+
+test("credential-bearing provider diagnostics stay out of the stream", async t => {
+  const runtime = new AgentRuntime({
+    onError() {},
+    async *streamModel() { throw Error("authorization: bearer example") }
+  })
+  t.after(() => runtime.stop())
+  const agent = runtime.create(folder(t), [ai()])
+  await runtime.idle()
+  assert.deepEqual(last(agent).content, { error: "reaction failed (sensitive error details omitted)" })
+})
+
 test("a launched tool survives interruption, its current definition is resolved by pointer", async t => {
   const result = Promise.withResolvers<string>()
   const started = Promise.withResolvers<void>()

@@ -12,7 +12,7 @@ node src/cli.ts ../@root
 
 leave the runtime running and open the [client](https://github.com/onrootnet/client) in a second terminal.
 
-the runtime builds the model request, validates each complete call and dispatches it in order as soon as it arrives. invalid arguments produce a failed observation the agent can correct. a transport failure ends the reaction without replaying completed work. the built-in codex adapter starts a fresh ephemeral app-server thread with isolated dynamic tools.
+the runtime builds the model request, validates each complete call and dispatches it in order as soon as it arrives. invalid arguments produce a failed observation the agent can correct. if a model call fails, the runtime preserves any interrupted thought and records the error as a passive observation. the agent sees it on the next reaction without an automatic retry. the built-in codex adapter starts a fresh ephemeral app-server thread with isolated dynamic tools.
 
 to add a provider, export a `providers` object keyed by the agent’s `model.provider` from a module passed to `--adapters`. each [model adapter](src/schema.ts) takes `(request, signal)` and returns an async iterable. the runtime supplies the model, system prompt, resolved conditioning and attention, tools and any authorized images. send the images separately from the json context.
 
