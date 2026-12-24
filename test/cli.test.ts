@@ -1,0 +1,104 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { spawn, spawnSync } from "node:child_process"
+import { statSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { once } from "node:events"
+import { fileURLToPath } from "node:url"
+import { createInterface } from "node:readline"
+import { creation } from "../src/index.ts"
+
+const cli = process.env.ROOTNET_CLI ?? fileURLToPath(new URL("../src/cli.ts", import.meta.url))
+function command(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" })
+}
+
+test("init refuses to overwrite an existing stream", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "rootnet-cli-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  assert.match(command(cwd, "--help").stdout, /rootnet init/)
+  assert.match(command(cwd, "-v").stdout, /^\d+\.\d+\.\d+/)
+  assert.match(command(cwd).stderr, /no agent/)
+  assert.equal(command(cwd, "init", "@me").status, 0)
+  const path = join(cwd, "@me/stream/lines.jsonl")
+  const lines = readFileSync(path, "utf8")
+  assert.equal(JSON.parse(lines).content.id, "me")
+  assert.equal(command(cwd, "init", "@me").status, 1)
+  assert.equal(readFileSync(path, "utf8"), lines)
+})
+
+test("local host authenticates, runs an adapter, shuts down and reopens the tree", { timeout: 15000 }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "rootnet-cli-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const network = join(cwd, "@root")
+  const dir = join(network, "@me")
+  command(cwd, "init", "@root/@me")
+  writeFileSync(join(cwd, "adapter.mjs"), `
+    export async function* streamModel() {
+      yield { type: "thoughtDelta", text: "hello" }
+      yield { type: "thoughtEnd" }
+    }
+  `)
+  for (const restart of [false, true]) {
+    const child = spawn(process.execPath, [cli, "--port", "0", "--adapters", join(cwd, "adapter.mjs")],
+      { cwd: restart ? network : dir })
+    const exit = once(child, "exit")
+    t.after(() => { if (child.exitCode === null) child.kill() })
+    let errors = "", output = ""
+    child.stderr.on("data", data => errors += data)
+    for await (const line of createInterface({ input: child.stdout })) {
+      output += line + "\n"
+      if (line.includes("run rootnet-client")) break
+    }
+    assert.match(output, /run rootnet-client/, errors)
+    const descriptor = join(dir, ".rootnet.json")
+    assert.equal(statSync(descriptor).mode & 0o777, 0o600)
+    const { pid, address, port, token } = JSON.parse(readFileSync(descriptor, "utf8"))
+    assert.equal(pid, child.pid)
+    assert.equal(address, "@me")
+    assert.equal(output.includes(token), false)
+    const headers = { authorization: "Bearer " + token }
+    const url = new URL("http://127.0.0.1:" + port)
+    const api = url.origin + "/api/"
+    assert.equal((await fetch(api + "stream")).status, 401)
+    assert.equal((await fetch(api + "stream", { headers: { ...headers, origin: "https://example.org" } })).status, 403)
+    assert.match(await (await fetch(url.origin)).text(), /<title>rootnet/)
+    if (!restart) {
+      assert.match(command(dir, "--port", "0").stderr, /already running/)
+      const thought = await fetch(api + "thought", { headers, method: "POST", body: "test" })
+      assert.equal(thought.status, 201)
+      assert.deepEqual(await thought.json(), { index: 1 })
+      const look = await fetch(api + "action", { headers, method: "POST",
+        body: JSON.stringify({ function: "look", args: { target: "@me/stream[-1:]" } }) })
+      assert.deepEqual(await look.json(), { index: 2 })
+      const resolve = api + "resolve?index=3"
+      assert.equal((await fetch(resolve)).status, 401)
+      for (const param of ["", "?index=", "?index=-1", "?index=0.1", "?index=4", "?index=1&index=2"]) {
+        assert.equal((await fetch(api + "resolve" + param, { headers })).status, 400)
+      }
+      const entry = await (await fetch(resolve, { headers })).json()
+      assert.deepEqual(entry.content, { reference: "@me/stream[1-1]" })
+      assert.equal(entry.resolved[0].content, "test")
+      const page = await (await fetch(api + "stream", { headers })).json()
+      assert.equal(page.end, 3)
+      assert(!("resolved" in page.entries[3]))
+      const body = JSON.stringify({ function: "create", args: [
+        creation({ type: "artificial", id: "π", model: { provider: "mock", name: "demo" } })
+      ] })
+      assert.equal((await fetch(api + "action", { headers, method: "POST", body })).status, 201)
+    } else {
+      assert.match(output, /@me\/@π +resting/)
+      assert.doesNotMatch(output, /@root\//)
+      assert.match(command(dir, "--port", "0").stderr, /already running/)
+      assert.match(await (await fetch(api + "stream", { headers })).text(), /"content":"test"/)
+    }
+    child.kill("SIGTERM")
+    assert.equal((await exit)[0], 0, errors)
+    assert(!existsSync(join(dir, "stream/.rootnet.pid")))
+    assert(!existsSync(descriptor))
+    const lines = readFileSync(join(dir, "@π/stream/lines.jsonl"), "utf8").trim().split("\n")
+    assert.equal(lines.length, 2)
+    assert.equal(JSON.parse(lines[1]!).content, "hello")
+  }
+})

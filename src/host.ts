@@ -1,0 +1,181 @@
+import { randomBytes } from "node:crypto"
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { once } from "node:events"
+import { AgentRuntime } from "./runtime.ts"
+import { actionSchema, type Adapters } from "./schema.ts"
+
+async function body(request: IncomingMessage) {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request) {
+    size += chunk.length
+    if (size > 1024 * 1024) throw Error("request exceeds 1 mb")
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString()
+}
+
+/** The browser acts only as the natural agent at the root of this tree. */
+export async function serve(directory: string, port: number, adapters: Adapters) {
+  const runtime = new AgentRuntime(adapters)
+  const token = randomBytes(32).toString("base64url")
+  const html = readFileSync(new URL("./client.html", import.meta.url))
+  const watchers = new Set<ServerResponse>()
+  // A connection can hold a listen action open. Multiple tabs share the same
+  // index, and subscriptions created independently never belong to a tab.
+  const temporaryListeners = new Map<number, number>()
+  let host: string
+
+  const server = createServer(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store")
+    res.setHeader("X-Content-Type-Options", "nosniff")
+    res.setHeader("Referrer-Policy", "no-referrer")
+    res.setHeader("Content-Security-Policy",
+      "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+    function json(status: number, data: unknown) {
+      res.writeHead(status, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(data))
+    }
+    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== "http://" + host)) {
+      return json(403, { error: "invalid origin" })
+    }
+    if (req.method === "GET" && req.url === "/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+      return res.end(html)
+    }
+    if (req.headers.authorization !== "Bearer " + token) return json(401, { error: "open the link printed by rootnet" })
+    try {
+      const url = new URL(req.url!, "http://" + host)
+      if (req.method === "GET" && url.pathname === "/api/session") {
+        return json(200, { address: agent.address, type: agent.type, active: agent.active,
+          subagents: runtime.inspect(agent, agent.address + "/subagents"),
+          subscriptions: agent.subscriptions.map(s => s.event), end: agent.stream.length - 1,
+          latestEvents: agent.metadata.latestEvents, completedCalls: agent.metadata.completedCalls })
+      }
+      if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/events") {
+        if (req.method === "POST") {
+          const action = actionSchema.parse(JSON.parse(await body(req)))
+          if (action.function !== "listen" || action.args.experience !== undefined ||
+              !action.args.event.endsWith("/events/experience/end")) throw Error("expected an experience listener")
+          if (res.destroyed) return
+          const existing = agent.subscriptions.find(s => s.event === action.args.event)
+          const index = existing?.index ?? agent.act(action)
+          if (!agent.metadata.subscriptions.includes(index)) {
+            return json(403, agent.stream.read(index + 1).content)
+          }
+          if (!existing || temporaryListeners.has(index)) {
+            temporaryListeners.set(index, (temporaryListeners.get(index) ?? 0) + 1)
+            res.once("close", () => {
+              const remaining = temporaryListeners.get(index)! - 1
+              if (remaining) {
+                temporaryListeners.set(index, remaining)
+                return
+              }
+              temporaryListeners.delete(index)
+              if (agent.active && agent.metadata.subscriptions.includes(index)) {
+                try { agent.act({ function: "unlisten", args: { index } }) }
+                catch (error) { runtime.report(error, agent.address) }
+              }
+            })
+          }
+        }
+        // Notify only. Clients catch up from their own cursor, including after a reconnect.
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" })
+        watchers.add(res)
+        res.on("close", () => watchers.delete(res))
+        res.write("data: " + (agent.stream.length - 1) + "\n\n")
+        return
+      }
+      if (req.method === "GET" && url.pathname === "/api/resolve") {
+        const values = url.searchParams.getAll("index")
+        const index = Number(values[0])
+        if (values.length !== 1 || !/^\d+$/.test(values[0]!) ||
+            !Number.isSafeInteger(index) || index >= agent.stream.length) throw Error("invalid index")
+        return json(200, agent.resolve([index])[0])
+      }
+      if (req.method === "GET" && url.pathname === "/api/stream") {
+        const end = agent.stream.length - 1
+        const after = Number(url.searchParams.get("after") ?? Math.max(-1, end - 100))
+        if (!Number.isSafeInteger(after) || after < -1 || after > end) throw Error("invalid cursor")
+        const last = Math.min(end, after + 100)
+        const entries = Array.from({ length: last - after }, (_, i) => {
+          const index = after + i + 1
+          return { index, ...agent.stream.read(index) }
+        })
+        return json(200, { address: agent.address, type: agent.type, active: agent.active, entries, last, end })
+      }
+      if (req.method === "POST" && (url.pathname === "/api/thought" || url.pathname === "/api/action")) {
+        if (!agent.active || agent.type !== "natural") return json(403, { error: "read only" })
+        const input = await body(req)
+        let index: number
+        if (url.pathname === "/api/thought") {
+          if (!input.trim()) throw Error("empty thought")
+          index = agent.thought(input)
+        } else {
+          const parsed = actionSchema.safeParse(JSON.parse(input))
+          if (!parsed.success) throw Error("invalid action: " + parsed.error.issues[0]?.message)
+          index = agent.act(parsed.data)
+        }
+        return json(201, { index })
+      }
+      return json(404, { error: "unknown route" })
+    } catch (error) {
+      return json(400, { error: error instanceof Error ? error.message : "invalid input" })
+    }
+  })
+
+  server.listen(port, "127.0.0.1")
+  await once(server, "listening")
+  const socket = server.address()
+  if (!socket || typeof socket === "string") throw Error("missing local port")
+  host = "127.0.0.1:" + socket.port
+
+  // An unsuccessful bind must not consume overdue time subscriptions.
+  const agent = (() => {
+    try { return runtime.open(directory) }
+    catch (error) { server.close(); throw error }
+  })()
+
+  const file = join(agent.stream.directory, ".rootnet.json")
+  const descriptor = JSON.stringify({ pid: process.pid, port: socket.port, token, address: agent.address }) + "\n"
+  function cleanup() {
+    try {
+      if (readFileSync(file, "utf8") === descriptor) unlinkSync(file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    }
+  }
+  const temporary = file + "." + randomBytes(12).toString("hex")
+  try {
+    if (agent.type !== "natural") throw Error("expected a natural agent")
+    writeFileSync(temporary, descriptor, { flag: "wx", mode: 0o600 })
+    renameSync(temporary, file)
+  } catch (error) {
+    server.close()
+    await runtime.stop()
+    try { unlinkSync(temporary) } catch {}
+    throw error
+  }
+  process.once("exit", cleanup)
+  agent.onAppend = index => {
+    for (const watcher of watchers) {
+      if (!watcher.write("data: " + index + "\n\n")) watcher.destroy()
+    }
+  }
+  return {
+    directory: agent.stream.directory,
+    url: "http://" + host + "/#" + token,
+    agents: runtime.list(),
+    async close() {
+      process.off("exit", cleanup)
+      cleanup()
+      agent.onAppend = undefined
+      const closed = new Promise<void>(resolve => server.close(() => resolve()))
+      server.closeAllConnections()
+      await closed
+      await runtime.stop()
+    }
+  }
+}

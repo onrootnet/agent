@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tgz
+.pnpm-store/
+.local/
+.DS_Store
+.env*
+@root/
+.runtime/
+.rootnet.json*

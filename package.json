@@ -1,0 +1,41 @@
+{
+  "name": "rootnet",
+  "version": "0.1.0",
+  "description": "Run a local tree of natural and artificial agents.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "rootnet": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "specification.md"
+  ],
+  "scripts": {
+    "dev": "node src/cli.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "build": "node scripts/build.mjs",
+    "prepack": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "typescript": "~5.9.3",
+    "zod": "4.6.7"
+  },
+  "bundleDependencies": [
+    "typescript",
+    "zod"
+  ],
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}
