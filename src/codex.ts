@@ -4,35 +4,7 @@ import { tmpdir } from "node:os"
 import { delimiter, join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { z } from "zod"
-import { actionSchema, type Action, type ModelOutput, type ModelRequest } from "./schema.ts"
-
-// Provider functions describe actions. Only the runtime can execute them.
-// Function parameters must be objects, so arrays and the tool union use an
-// args field. Common actions such as message take their fields directly.
-const functions = actionSchema.options.map(action => {
-  const { args, reactToResult } = action.shape
-  const name = action.shape.function.value
-  const flat = args instanceof z.ZodObject
-  const params = flat ? args.extend({ reactToResult }) : z.strictObject({ args, reactToResult })
-  const { $schema, ...inputSchema } = z.toJSONSchema(params)
-  const spec = { type: "function", name, description: action.description ?? "rootnet action " + name, inputSchema }
-  return { spec, flat, params }
-})
-
-function decodeAction(name: string, input: unknown): Action {
-  const tool = functions.find(t => t.spec.name === name)
-  if (!tool) throw Error("unknown model function")
-  const parsed = tool.params.safeParse(input)
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0]!
-    throw new Error("invalid " + name + " arguments at " + (issue.path.join(".") || "root") + " (" + issue.code + ")")
-  }
-  const { reactToResult, ...fields } = parsed.data
-  // Only non-object actions have an args wrapper in the provider schema.
-  const args = !tool.flat && "args" in fields ? fields.args : fields
-  return actionSchema.parse({ function: name, args,
-    ...(reactToResult === undefined ? {} : { reactToResult }) })
-}
+import type { ModelOutput, ModelRequest } from "./schema.ts"
 
 export function codexPath() {
   const override = process.env.ROOTNET_CODEX
@@ -59,11 +31,9 @@ function environment() {
 
 // Each reaction gets a fresh isolated app-server thread. No MCP servers,
 // built-in tools, local environment or previous thread history are inherited.
-type Extras = { callDescription?: string; images?: { index: number; jpeg: Buffer }[] }
-
 type ThreadProbe = Pick<ModelRequest, "model" | "system"> & { checkOnly: true }
 
-async function run(executable: string, cwd: string, request: ModelRequest | ThreadProbe, signal: AbortSignal, extras: Extras) {
+async function* run(executable: string, cwd: string, request: ModelRequest | ThreadProbe, signal: AbortSignal): AsyncGenerator<ModelOutput> {
   const { name, options } = request.model
   const effort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh"]).optional().parse(options?.reasoning)
   const args = ["app-server", "--stdio", "-c", 'web_search="disabled"']
@@ -87,7 +57,7 @@ async function run(executable: string, cwd: string, request: ModelRequest | Thre
   child.stderr.resume()
   signal.addEventListener("abort", stop, { once: true })
   function send(message: object) { child.stdin.write(JSON.stringify(message) + "\n") }
-  const outputs: ModelOutput[] = []
+  let message: { id: string; text: string } | undefined
   const calls = new Set<string>()
   let expectedReply = 1
   let threadId: string | undefined, turnId: string | undefined
@@ -110,18 +80,17 @@ async function run(executable: string, cwd: string, request: ModelRequest | Thre
             // Isolated tools require both fields. All reaction guidance lives in request.system.
             baseInstructions: request.system, developerInstructions: "",
             model: name === "default" ? undefined : name,
-            dynamicTools: functions.map(({ spec }) => spec.name === "call" && extras.callDescription
-              ? { ...spec, description: spec.description + "\n" + extras.callDescription } : spec)
+            dynamicTools: "checkOnly" in request ? [] : request.tools.map(tool => ({ type: "function", ...tool }))
           } })
         } else if (id === 2) {
           if (result?.isolatedDynamicTools !== true || !result.thread?.id) {
             throw Error("codex did not confirm isolated dynamic tools")
           }
-          if ("checkOnly" in request) return outputs
+          if ("checkOnly" in request) return
           threadId = result.thread.id
           const text = JSON.stringify({ conditioning: request.conditioning, attention: request.attention })
           const input: object[] = [{ type: "text", text, text_elements: [] }]
-          for (const { index, jpeg } of [...(extras.images ?? []), ...(request.images ?? [])]) {
+          for (const { index, jpeg } of request.images ?? []) {
             input.push({ type: "text", text: "image from attention index " + index, text_elements: [] },
               { type: "image", url: "data:image/jpeg;base64," + jpeg.toString("base64") })
           }
@@ -134,29 +103,43 @@ async function run(executable: string, cwd: string, request: ModelRequest | Thre
       }
       if (method === "error") throw Error(params.error?.message || "codex model error")
       if (id !== undefined && method !== "item/tool/call") throw Error("unexpected codex request: " + method)
-      if (method !== "item/tool/call" && method !== "item/completed" && method !== "turn/completed") continue
+      if (!["item/tool/call", "item/agentMessage/delta", "item/completed", "turn/completed"].includes(method)) continue
       if (!turnId || params.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turnId) {
         throw Error("unexpected codex turn")
       }
-      if (method === "item/tool/call") {
+      if (method === "item/agentMessage/delta") {
+        const { itemId, delta } = params
+        if (typeof itemId !== "string" || typeof delta !== "string") throw Error("invalid message delta")
+        message ??= { id: itemId, text: "" }
+        if (message.id !== itemId) throw Error("overlapping codex messages")
+        message.text += delta
+        if (delta) yield { type: "thoughtDelta", text: delta }
+      } else if (method === "item/tool/call") {
         if (id == null || params.namespace != null || typeof params.callId !== "string" || !params.callId || calls.has(params.callId)) {
           throw Error("invalid or duplicate model tool call")
         }
-        const action = decodeAction(params.tool, params.arguments)
         calls.add(params.callId)
-        outputs.push({ type: "action", action })
-        send({ id, result: { success: true, contentItems: [{ type: "inputText", text: "queued for rootnet" }] } })
+        yield { type: "call", name: params.tool, input: params.arguments }
+        // Resuming the iterator confirms receipt only. Reactive results cancel the turn.
+        send({ id, result: { success: true, contentItems: [{ type: "inputText", text: "received" }] } })
       } else if (method === "item/completed") {
         const item = params.item
         if (item.type === "agentMessage") {
           if (typeof item.text !== "string") throw Error("invalid model text")
-          if (item.text) outputs.push({ type: "thoughtDelta", text: item.text }, { type: "thoughtEnd" })
+          if (message && (message.id !== item.id || !item.text.startsWith(message.text))) {
+            throw Error("inconsistent codex message")
+          }
+          // Some servers send only the complete item, or a final unstreamed suffix.
+          const suffix = item.text.slice(message?.text.length ?? 0)
+          message = undefined
+          if (suffix) yield { type: "thoughtDelta", text: suffix }
+          yield { type: "thoughtEnd" }
         } else if (item.type === "dynamicToolCall" && (item.status !== "completed" || item.success === false)) {
           throw Error("model tool call failed")
         }
       } else {
         if (params.turn.status !== "completed") throw Error(params.turn.error?.message || "codex turn failed")
-        return outputs
+        return
       }
     }
     signal.throwIfAborted()
@@ -169,13 +152,13 @@ async function run(executable: string, cwd: string, request: ModelRequest | Thre
   }
 }
 
-async function withServer(request: ModelRequest | ThreadProbe, signal: AbortSignal, extras: Extras) {
+async function* withServer(request: ModelRequest | ThreadProbe, signal: AbortSignal): AsyncGenerator<ModelOutput> {
   if (request.model.provider !== "codex") throw Error("no adapter for " + request.model.provider)
   const executable = codexPath()
   if (!executable) throw Error("install codex or set ROOTNET_CODEX to the executable path")
   const directory = mkdtempSync(join(tmpdir(), "rootnet-codex-"))
   try {
-    return await run(executable, directory, request, signal, extras)
+    yield* run(executable, directory, request, signal)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -183,14 +166,10 @@ async function withServer(request: ModelRequest | ThreadProbe, signal: AbortSign
 
 // Exercise the real thread handshake without sending agent data or starting a turn.
 export async function checkCodexThread(signal: AbortSignal) {
-  await withServer({ model: { provider: "codex", name: "default" },
-    system: "rootnet compatibility check", checkOnly: true }, signal, {})
+  for await (const _ of withServer({ model: { provider: "codex", name: "default" },
+    system: "rootnet compatibility check", checkOnly: true }, signal)) throw Error("unexpected probe output")
 }
 
-export async function* streamCodex(request: ModelRequest, signal: AbortSignal, extras: Extras = {}): AsyncGenerator<ModelOutput> {
-  // Validate the entire turn before exposing any actions to the runtime.
-  for (const output of await withServer(request, signal, extras)) {
-    if (signal.aborted) return
-    yield output
-  }
+export function streamCodex(request: ModelRequest, signal: AbortSignal) {
+  return withServer(request, signal)
 }

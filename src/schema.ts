@@ -126,7 +126,7 @@ export type ModelRequest = {
   images?: { index: number; jpeg: Buffer }[]
   model: Model
   system: string
-  actions: z.core.JSONSchema.JSONSchema
+  tools: { name: string; description: string; inputSchema: z.core.JSONSchema.JSONSchema }[]
   conditioning: { index: number; experiences: IndexedExperience[]; reward: string }[]
   attention: IndexedExperience[]
 }
@@ -134,12 +134,20 @@ export type ModelRequest = {
 export type ModelOutput =
   | { type: "thoughtDelta"; text: string }
   | { type: "thoughtEnd" }
-  | { type: "action"; action: Action }
+  | { type: "call"; name: string; input: unknown }
+  | { type: "action"; action: Action } // already structured adapters
+
+export type ModelAdapter = (request: ModelRequest, signal: AbortSignal) => AsyncIterable<ModelOutput>
+export type ToolContext = {
+  address: string
+  canCall: (target: string, endpoint: string) => boolean
+}
 
 export type Adapters = {
-  streamModel?: (request: ModelRequest, signal: AbortSignal, context: {
-    address: string; canCall: (target: string, endpoint: string) => boolean
-  }) => AsyncIterable<ModelOutput>
+  providers?: Record<string, ModelAdapter>
+  streamModel?: ModelAdapter
+  describe?: (context: ToolContext) => string
+  images?: (attention: IndexedExperience[], context: ToolContext) => ModelRequest["images"]
   callTool?: (tool: ExternalTool, input: Json, caller: string, target: string) => Promise<Json>
   onError?: (error: unknown, agent: string) => void
 }

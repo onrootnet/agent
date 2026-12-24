@@ -6,7 +6,8 @@ import { parseArgs } from "node:util"
 import { serve } from "./host.ts"
 import { AgentRuntime, memberDirectories } from "./runtime.ts"
 import { creation, type Adapters } from "./schema.ts"
-import { codexPath } from "./codex.ts"
+import { codexPath, streamCodex } from "./codex.ts"
+import { providerFor } from "./providers.ts"
 import { configuredComputer } from "./computer.ts"
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
@@ -17,7 +18,7 @@ const help = `rootnet ${version}
   rootnet @root             run member trees with one natural agent
 
   -p, --port <number>       local port (default 4000, 0 for any free port)
-      --adapters <file>     override codex or supply a tool adapter
+      --adapters <file>     supply model providers or tool adapters
   -v, --version             print the installed version
   -h, --help                show this help
 
@@ -61,12 +62,12 @@ function lock(directory: string) {
 
 async function loadAdapters(path: string | undefined): Promise<Adapters> {
   if (!path) return {}
-  const { streamModel, callTool, onError } = await import(pathToFileURL(resolve(path)).href)
-  if (!streamModel && !callTool) throw Error("export streamModel or callTool from " + path)
-  for (const fn of [streamModel, callTool, onError]) {
+  const { providers, streamModel, callTool, describe, images, onError } = await import(pathToFileURL(resolve(path)).href)
+  if (!providers && !streamModel && !callTool) throw Error("export providers, streamModel or callTool from " + path)
+  for (const fn of [streamModel, callTool, describe, images, onError, ...Object.values(providers ?? {})]) {
     if (fn !== undefined && typeof fn !== "function") throw Error("expected adapter functions in " + path)
   }
-  return { streamModel, callTool, onError }
+  return { providers, streamModel, callTool, describe, images, onError }
 }
 
 async function main() {
@@ -101,7 +102,8 @@ async function main() {
   for (const a of host.agents) {
     let status = a.active ? "active" : "retired"
     if (a.active && a.type === "artificial") {
-      status = module && adapters.streamModel ? "resting" : a.model?.provider !== "codex" ? "no model adapter"
+      const provider = providerFor(adapters, a.model!.provider)
+      status = !provider ? "no model adapter" : provider !== streamCodex ? "resting"
         : codexPath() ? "resting · codex" : "codex not found"
     }
     console.log("  " + a.address.padEnd(width) + status)

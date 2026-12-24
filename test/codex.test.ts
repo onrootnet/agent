@@ -142,39 +142,60 @@ test("ordered calls support arrays, object unions and nested rootnet tool inputs
   assert.deepEqual(demo.stream.read(5).content,{test:[1,false,null]})
 })
 
-test("a malformed native call reports one failure and executes no partial batch", async t => {
+test("live thoughts and actions reach the runtime before the turn ends", { timeout: 6000 }, async t => {
   const { directory } = fixture(t, `
-    call("updateAttention",{args:[[0,null]]})
-    call("message",{to:"@me",message:123})
+    notify("item/agentMessage/delta",{itemId:"m",delta:"hel"})
+    notify("item/agentMessage/delta",{itemId:"m",delta:"lo"})
+    notify("item/completed",{item:{id:"m",type:"agentMessage",text:"hello!"}})
+    call("point",{name:"seen",index:1})
+    // Stay open until the runtime cancels the turn.
+  `)
+  const runtime = new AgentRuntime()
+  t.after(() => runtime.stop())
+  const demo = runtime.create(directory, [agent()])
+  const drafts: string[] = []
+  demo.watchThought(({ text }) => drafts.push(text))
+  for (let i = 0; i < 120 && demo.stream.length < 3; i++) await sleep(15)
+  assert.deepEqual(drafts, ["hel", "hello", "hello!"])
+  assert.equal(demo.stream.length, 3)
+  assert.equal(demo.stream.read(1).content, "hello!")
+  assert.equal(demo.metadata.pointers.seen, 1)
+})
+
+test("a malformed call preserves earlier work and returns an observation to the next reaction", async t => {
+  const { directory } = fixture(t, `
+    if (JSON.parse(input).attention.length === 1) {
+      call("updateAttention",{args:[[0,null]]})
+      call("updateAttention",{args:[0,[1,"private"]]})
+      call("point",{name:"stale",index:0})
+    } else {
+      item("agentMessage", JSON.parse(input).attention.at(-1).content.error)
+    }
     finish()
   `)
   const errors: unknown[] = []
   const runtime = new AgentRuntime({ onError: err => errors.push(err) })
   t.after(() => runtime.stop())
-  const listener = runtime.create(join(directory, "listener"), [creation({ type: "natural", id: "me", model: null })])
   const demo = runtime.create(directory, [agent()])
-  const event = demo.address + "/events/react/end"
-  demo.act({ function: "grant", args: { to: listener.address, permission: "listen", target: event } })
-  listener.act({ function: "listen", args: { event } })
   await runtime.idle()
-  assert.equal(errors.length, 1)
-  assert.equal(demo.stream.length, 2)
-  assert.equal(demo.metadata.attention, null)
-  assert.equal(listener.stream.length, 3)
-  const end = listener.stream.read(2)
-  assert.equal(end.metadata.source, event)
-  assert.deepEqual(end.content, { interrupted: false, failed: true, error: "invalid message arguments at message (invalid_type)" })
+  assert.deepEqual(errors, [])
+  assert.equal(demo.stream.length, 4)
+  assert.equal(demo.metadata.attention, 1)
+  assert.equal(demo.stream.read(2).metadata.failed, true)
+  const error = "invalid updateAttention arguments at args.1 (expected an index, [start, end] or [start, null])"
+  assert.deepEqual(demo.stream.read(2).content, { error })
+  assert.equal(demo.stream.read(3).content, error)
 })
 
-for (const [name, code, error] of [
-  ["unconfirmed isolation", "finish()", "isolated dynamic tools"],
-  ["unknown call", 'call("shell",{})', "unknown model function"],
-  ["duplicate call", 'call("look",{target:"@me"},"a"); call("look",{target:"@me"},"a")', "duplicate"],
-  ["provider error", 'notify("error",{error:{message:"offline"},willRetry:true})', "offline"],
-  ["incomplete turn", 'item("agentMessage","partial"); process.exit(1)', "closed before completing"],
-  ["failed turn", 'call("point",{name:"x",index:0}); notify("turn/completed",{turn:{id:turnId,status:"failed"}})', "turn failed"]
+for (const [name, code, error, length] of [
+  ["unconfirmed isolation", "finish()", "isolated dynamic tools", 1],
+  ["duplicate call", 'call("point",{name:"x",index:0},"a"); call("point",{name:"x",index:0},"a")', "duplicate", 2],
+  ["provider error", 'notify("error",{error:{message:"offline"},willRetry:true})', "offline", 1],
+  ["incomplete turn", 'item("agentMessage","complete"); process.exit(1)', "closed before completing", 2],
+  ["lost connection", 'notify("item/agentMessage/delta",{itemId:"m",delta:"partial"}); process.exit(1)', "closed before completing", 2],
+  ["failed turn", 'call("point",{name:"x",index:0}); notify("turn/completed",{turn:{id:turnId,status:"failed"}})', "turn failed", 2]
 ] as const) {
-  test(name + " fails closed without retrying", async t => {
+  test(name + " stops without replaying or losing prior output", async t => {
     const { directory, received } = fixture(t, code, name !== "unconfirmed isolation")
     const errors: unknown[] = []
     const runtime = new AgentRuntime({ onError: err => errors.push(err) })
@@ -183,8 +204,10 @@ for (const [name, code, error] of [
     await runtime.idle()
     assert.equal(errors.length, 1)
     assert.match(String(errors[0]),new RegExp(error))
-    assert.equal(demo.stream.length,1)
+    assert.equal(demo.stream.length,length)
     if (name === "unconfirmed isolation") assert(!existsSync(received))
+    if (name === "lost connection") assert.equal(demo.stream.read(1).metadata.interrupted, true)
+    if (name === "incomplete turn") assert.equal(demo.stream.read(1).metadata.interrupted, undefined)
   })
 }
 
@@ -214,21 +237,21 @@ test("interrupt waits for the codex process to exit before starting another", { 
 
 test("other providers never fall back to codex", async () => {
   const stream = streamCodex({ model: { provider: "other", name: "example" },
-    system: "", attention: [], conditioning: [], actions: {} }, new AbortController().signal)
+    system: "", attention: [], conditioning: [], tools: [] }, new AbortController().signal)
   await assert.rejects(stream.next(), /no adapter for other/)
 })
 
 test("computer guidance and images use native tool descriptions and image inputs", async t => {
   const { directory, received } = fixture(t, "finish()")
-  const runtime = new AgentRuntime({ async *streamModel() {} })
+  const jpeg = Buffer.from([255, 216, 255, 217])
+  const runtime = new AgentRuntime({
+    describe: () => "available tool @me/tools/computer",
+    images: () => [{ index: 12, jpeg }]
+  })
   t.after(() => runtime.stop())
   const demo = runtime.create(directory, [agent()])
+  await runtime.idle()
   const req = demo.buildRequest()
-  const jpeg = Buffer.from([255, 216, 255, 217])
-  const stream = streamCodex(req, new AbortController().signal, {
-    callDescription: "available tool @me/tools/computer", images: [{ index: 12, jpeg }]
-  })
-  for await (const _ of stream) assert.fail("unexpected model output")
   const { thread, turn } = JSON.parse(readFileSync(received, "utf8"))
   const call = thread.dynamicTools.find((tool: { name: string }) => tool.name === "call")
   assert.match(call.description, /@me\/tools\/computer/)
@@ -239,7 +262,7 @@ test("computer guidance and images use native tool descriptions and image inputs
 
 test("stream previews reach turn/start as labeled image inputs, not JSON buffers", async t => {
   const { directory, received } = fixture(t, "finish()")
-  const runtime = new AgentRuntime()
+  const runtime = new AgentRuntime({ async *streamModel() {} })
   t.after(() => runtime.stop())
   const demo = runtime.create(directory, [agent()])
   const req = demo.buildRequest()

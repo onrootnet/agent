@@ -3,6 +3,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { once } from "node:events"
+import { split } from "./state.ts"
 import { AgentRuntime } from "./runtime.ts"
 import { actionSchema, type Adapters } from "./schema.ts"
 
@@ -55,15 +56,36 @@ export async function serve(directory: string, port: number, adapters: Adapters)
           latestEvents: agent.metadata.latestEvents, completedCalls: agent.metadata.completedCalls })
       }
       if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/events") {
+        let preview: (() => void) | undefined
         if (req.method === "POST") {
           const action = actionSchema.parse(JSON.parse(await body(req)))
           if (action.function !== "listen" || action.args.experience !== undefined ||
-              !action.args.event.endsWith("/events/experience/end")) throw Error("expected an experience listener")
+              split(action.args.event).resource !== "events/experience/end") throw Error("expected an experience listener")
           if (res.destroyed) return
           const existing = agent.subscriptions.find(s => s.event === action.args.event)
           const index = existing?.index ?? agent.act(action)
           if (!agent.metadata.subscriptions.includes(index)) {
             return json(403, agent.stream.read(index + 1).content)
+          }
+          // Drafts travel only to this authorized browser. They never enter the
+          // event bus, which would create observations and trigger reactions.
+          if (url.searchParams.get("thoughts") === "1") {
+            const owner = runtime.get(split(action.args.event).owner)
+            preview = () => {
+              let previous = -1, offset = 0
+              const off = owner.watchThought(({ index: position, timestamp, text }) => {
+                if (!runtime.canPreview(agent, owner, index)) {
+                  previous = -1
+                  return
+                }
+                const delta = text.slice(previous === position ? offset : 0)
+                previous = position
+                offset = text.length
+                res.write("data: " + JSON.stringify({ index: position, timestamp, delta }) + "\n\n")
+                if (res.writableLength > 1024 * 1024) res.destroy()
+              })
+              res.once("close", off)
+            }
           }
           if (!existing || temporaryListeners.has(index)) {
             temporaryListeners.set(index, (temporaryListeners.get(index) ?? 0) + 1)
@@ -81,11 +103,12 @@ export async function serve(directory: string, port: number, adapters: Adapters)
             })
           }
         }
-        // Notify only. Clients catch up from their own cursor, including after a reconnect.
+        // The first frame is always the cursor. A reconnect also gets the current draft.
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" })
         watchers.add(res)
         res.on("close", () => watchers.delete(res))
         res.write("data: " + (agent.stream.length - 1) + "\n\n")
+        preview?.()
         return
       }
       if (req.method === "GET" && url.pathname === "/api/resolve") {

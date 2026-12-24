@@ -402,3 +402,77 @@ test("@root opens independent members with no shared ancestor or implied grants"
   assert.equal(last(me).metadata.failed, true)
   assert.throws(() => runtime.get("@root"))
 })
+
+test("a registered provider streams one thought, then the runtime handles raw calls and errors", async t => {
+  const requests: ModelRequest[] = []
+  const runtime = new AgentRuntime({
+    providers: {
+      async *test(request): AsyncGenerator<ModelOutput> {
+        requests.push(request)
+        if (requests.length !== 1) return
+        yield { type: "thoughtDelta", text: "one" }
+        yield { type: "thoughtDelta", text: " thought" }
+        yield { type: "thoughtEnd" }
+        yield { type: "call", name: "point", input: { name: "first", index: 1 } }
+        yield { type: "call", name: "unknown", input: {} }
+        yield { type: "call", name: "point", input: { name: "stale", index: 1 } }
+      }
+    }
+  })
+  t.after(() => runtime.stop())
+  const agent = runtime.create(folder(t), [ai()])
+  const drafts: string[] = []
+  agent.watchThought(({ text }) => drafts.push(text))
+  await runtime.idle()
+  assert.equal(requests.length, 2)
+  assert(requests[0]!.tools.some(t => t.name === "point" && t.inputSchema.type === "object"))
+  assert.deepEqual(drafts, ["one", "one thought"])
+  assert.deepEqual(requests[1]!.attention.map(e => e.type), ["observation", "thought", "action", "observation"])
+  assert.equal(agent.stream.read(1).content, "one thought")
+  assert.equal(agent.metadata.pointers.first, 1)
+  assert.equal(last(agent).metadata.failed, true)
+  assert.deepEqual(last(agent).content, { error: "unknown model function" })
+})
+
+test("a passive result moves the draft to the new tail without splitting it", async t => {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const runtime = new AgentRuntime({
+    async *streamModel() {
+      yield { type: "thoughtDelta", text: "early" }
+      started.resolve()
+      await release.promise
+      yield { type: "thoughtDelta", text: " late" }
+      yield { type: "thoughtEnd" }
+    }
+  })
+  t.after(() => runtime.stop())
+  const agent = runtime.create(folder(t), [ai()])
+  const previews: [number, string][] = []
+  agent.watchThought(draft => previews.push([draft.index, draft.text]))
+  await started.promise
+  agent.result("call", "@π/stream[0]", "passive", false, false)
+  release.resolve()
+  await runtime.idle()
+  assert.deepEqual(previews, [[1, "early"], [2, "early"], [2, "early late"]])
+  assert.equal(agent.stream.length, 3)
+  assert.equal(agent.stream.read(1).content, "passive")
+  assert.equal(last(agent).content, "early late")
+})
+
+test("draft reads require both an active listener and current stream access", async t => {
+  const rt = new AgentRuntime(silent)
+  t.after(() => rt.stop())
+  const reader = rt.create(folder(t), [natural()])
+  const owner = rt.create(folder(t), [ai()])
+  const event = owner.address + "/events/experience/end"
+  owner.act({ function: "grant", args: { to: reader.address, permission: "listen", target: event } })
+  const sub = reader.act({ function: "listen", args: { event } })
+  assert(!rt.canPreview(reader, owner, sub))
+  const grant = owner.act({ function: "grant", args: { to: reader.address, permission: "look", target: owner.address + "/stream" } })
+  assert(rt.canPreview(reader, owner, sub))
+  owner.act({ function: "revoke", args: { index: grant } })
+  assert(!rt.canPreview(reader, owner, sub))
+  reader.act({ function: "unlisten", args: { index: sub } })
+  owner.act({ function: "grant", args: { to: reader.address, permission: "look", target: owner.address + "/stream" } })
+  assert(!rt.canPreview(reader, owner, sub))
+})

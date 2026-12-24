@@ -4,8 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
-import { streamCodex } from "./codex.ts"
-import type { Adapters, ExternalTool, Json, ModelRequest } from "./schema.ts"
+import type { Adapters, ExternalTool, Json, ToolContext } from "./schema.ts"
 
 const configSchema = z.strictObject({
   root: z.string().startsWith("/"), caller: z.string().startsWith("@"),
@@ -62,18 +61,8 @@ async function run(config: Config, input: z.infer<typeof request>): Promise<stri
 export function computer(config: Config): Adapters {
   configSchema.parse(config)
   const folder = join(config.root, ".runtime", "computer-images")
-  function images(request: ModelRequest) {
-    const items = []
-    for (let i = request.attention.length - 1; i >= 0 && items.length < 2; i--) {
-      const item = request.attention[i]!
-      if (item.type !== "observation" || item.metadata.function !== "call" || item.metadata.failed) continue
-      const result = output.safeParse(item.content)
-      if (!result.success || !result.data.imageId) continue
-      const path = join(folder, result.data.imageId + ".jpg")
-      if (existsSync(path)) items.push({ index: item.index, jpeg: readFileSync(path) })
-    }
-    return items.reverse()
-  }
+  const allowed = (context: ToolContext) => context.address === config.caller &&
+    context.canCall(config.target, definition.endpoint)
   return {
     async callTool(tool, input, caller, target) {
       if (caller !== config.caller || target !== config.target || tool.endpoint !== definition.endpoint ||
@@ -86,15 +75,22 @@ export function computer(config: Config): Adapters {
       writeFileSync(join(folder, imageId + ".jpg"), Buffer.from(jpeg, "base64"), { flag: "wx", mode: 0o600 })
       return { ...fields, imageId }
     },
-    streamModel(req, signal, context) {
-      if (context.address !== config.caller || !context.canCall(config.target, definition.endpoint)) {
-        return streamCodex(req, signal)
+    describe(context) {
+      return allowed(context) ? "Available tool: " + config.target + ". " + definition.description +
+        " Input schema: " + JSON.stringify(definition.input) : ""
+    },
+    images(attention, context) {
+      if (!allowed(context)) return
+      const items = []
+      for (let i = attention.length - 1; i >= 0 && items.length < 2; i--) {
+        const item = attention[i]!
+        if (item.type !== "observation" || item.metadata.function !== "call" || item.metadata.failed) continue
+        const result = output.safeParse(item.content)
+        if (!result.success || !result.data.imageId) continue
+        const path = join(folder, result.data.imageId + ".jpg")
+        if (existsSync(path)) items.push({ index: item.index, jpeg: readFileSync(path) })
       }
-      return streamCodex(req, signal, {
-        callDescription: "Available tool: " + config.target + ". " + definition.description +
-          " Input schema: " + JSON.stringify(definition.input),
-        images: images(req)
-      })
+      return items.reverse()
     }
   }
 }

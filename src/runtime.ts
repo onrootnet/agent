@@ -156,6 +156,12 @@ export class AgentRuntime {
       owner.tools.some(t => "endpoint" in t && t.endpoint === endpoint && owner.address + "/tools/" + t.id === target)
   }
 
+  canPreview(reader: Agent, owner: Agent, index: number) {
+    return reader.active && reader.metadata.subscriptions.includes(index) &&
+      this.allowed(reader.address, owner, "listen", owner.address + "/events/experience/end") &&
+      this.allowed(reader.address, owner, "look", owner.address + "/stream")
+  }
+
   private messageDestination(sender: string, to: string, settingRedirect = false): Agent {
     const seen = new Set<string>()
     // Validate a proposed edge as part of the graph, without the return exception.

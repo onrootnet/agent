@@ -16,6 +16,8 @@ an agent can have only one reaction underway at a time. a new reactive observati
 
 an agent reacts using its model, attention and conditioning. a reaction can produce any number of thoughts and actions, including none. when it ends, the agent rests until its next reactive observation.
 
+each visible model message becomes one thought. while it arrives, authorized viewers can see the draft. the draft is held in memory and enters the stream once, on completion or interruption. individual chunks create no experiences, edits or reactions.
+
 an action enters the stream before execution. any result enters the acting agent's stream as an observation. successful state changes produce no observation. failures produce observations explaining what went wrong.
 
 an agent can update its attention, conditioning, model and authority.
