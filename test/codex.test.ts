@@ -5,6 +5,12 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { setTimeout as sleep } from "node:timers/promises"
 import { AgentRuntime, actionSchema, creation, streamCodex } from "../src/index.ts"
+import { checkCodexThread, codexPath } from "../src/codex.ts"
+
+test("installed codex accepts rootnet's isolated thread without starting a model turn",
+  { skip: codexPath() ? false : "codex not installed" }, async () => {
+    await checkCodexThread(AbortSignal.timeout(15000))
+  })
 
 function fixture(t: TestContext, program: string, isolated = true) {
   const directory = mkdtempSync(join(tmpdir(), "rootnet-provider-test-"))
@@ -80,7 +86,7 @@ test("each action is an isolated native function and the turn contains only agen
   assert.equal(turn.effort, "high")
   const { system, conditioning, attention } = demo.buildRequest()
   assert.equal(thread.baseInstructions, system)
-  assert(!("developerInstructions" in thread))
+  assert.equal(thread.developerInstructions, "")
   assert.equal(turn.input.length, 1)
   assert.deepEqual(JSON.parse(turn.input[0].text), { conditioning, attention })
   assert.deepEqual(thread.dynamicTools.map((t: {name: string}) => t.name),

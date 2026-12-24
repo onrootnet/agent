@@ -61,7 +61,9 @@ function environment() {
 // built-in tools, local environment or previous thread history are inherited.
 type Extras = { callDescription?: string; images?: { index: number; jpeg: Buffer }[] }
 
-async function run(executable: string, cwd: string, request: ModelRequest, signal: AbortSignal, extras: Extras) {
+type ThreadProbe = Pick<ModelRequest, "model" | "system"> & { checkOnly: true }
+
+async function run(executable: string, cwd: string, request: ModelRequest | ThreadProbe, signal: AbortSignal, extras: Extras) {
   const { name, options } = request.model
   const effort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh"]).optional().parse(options?.reasoning)
   const args = ["app-server", "--stdio", "-c", 'web_search="disabled"']
@@ -105,7 +107,8 @@ async function run(executable: string, cwd: string, request: ModelRequest, signa
           send({ method: "initialized" })
           send({ id: 2, method: "thread/start", params: {
             ephemeral: true, isolatedDynamicTools: true, environments: [],
-            baseInstructions: request.system,
+            // Isolated tools require both fields. All reaction guidance lives in request.system.
+            baseInstructions: request.system, developerInstructions: "",
             model: name === "default" ? undefined : name,
             dynamicTools: functions.map(({ spec }) => spec.name === "call" && extras.callDescription
               ? { ...spec, description: spec.description + "\n" + extras.callDescription } : spec)
@@ -114,6 +117,7 @@ async function run(executable: string, cwd: string, request: ModelRequest, signa
           if (result?.isolatedDynamicTools !== true || !result.thread?.id) {
             throw Error("codex did not confirm isolated dynamic tools")
           }
+          if ("checkOnly" in request) return outputs
           threadId = result.thread.id
           const text = JSON.stringify({ conditioning: request.conditioning, attention: request.attention })
           const input: object[] = [{ type: "text", text, text_elements: [] }]
@@ -165,18 +169,28 @@ async function run(executable: string, cwd: string, request: ModelRequest, signa
   }
 }
 
-export async function* streamCodex(request: ModelRequest, signal: AbortSignal, extras: Extras = {}): AsyncGenerator<ModelOutput> {
+async function withServer(request: ModelRequest | ThreadProbe, signal: AbortSignal, extras: Extras) {
   if (request.model.provider !== "codex") throw Error("no adapter for " + request.model.provider)
   const executable = codexPath()
   if (!executable) throw Error("install codex or set ROOTNET_CODEX to the executable path")
   const directory = mkdtempSync(join(tmpdir(), "rootnet-codex-"))
   try {
-    // Validate the entire turn before exposing any actions to the runtime.
-    for (const output of await run(executable, directory, request, signal, extras)) {
-      if (signal.aborted) return
-      yield output
-    }
+    return await run(executable, directory, request, signal, extras)
   } finally {
     rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+// Exercise the real thread handshake without sending agent data or starting a turn.
+export async function checkCodexThread(signal: AbortSignal) {
+  await withServer({ model: { provider: "codex", name: "default" },
+    system: "rootnet compatibility check", checkOnly: true }, signal, {})
+}
+
+export async function* streamCodex(request: ModelRequest, signal: AbortSignal, extras: Extras = {}): AsyncGenerator<ModelOutput> {
+  // Validate the entire turn before exposing any actions to the runtime.
+  for (const output of await withServer(request, signal, extras)) {
+    if (signal.aborted) return
+    yield output
   }
 }
