@@ -236,3 +236,18 @@ test("computer guidance and images use native tool descriptions and image inputs
   assert.match(turn.input[1].text, /index 12/)
   assert.deepEqual(turn.input[2], { type: "image", url: "data:image/jpeg;base64," + jpeg.toString("base64") })
 })
+
+test("stream previews reach turn/start as labeled image inputs, not JSON buffers", async t => {
+  const { directory, received } = fixture(t, "finish()")
+  const runtime = new AgentRuntime()
+  t.after(() => runtime.stop())
+  const demo = runtime.create(directory, [agent()])
+  const req = demo.buildRequest()
+  const jpeg = Buffer.from([255, 216, 255, 217])
+  req.images = [{ index: 7, jpeg }]
+  for await (const _ of streamCodex(req, AbortSignal.timeout(5000))) assert.fail("unexpected model output")
+  const { turn } = JSON.parse(readFileSync(received, "utf8"))
+  assert.deepEqual(JSON.parse(turn.input[0].text), { conditioning: req.conditioning, attention: req.attention })
+  assert.match(turn.input[1].text, /index 7/)
+  assert.deepEqual(turn.input[2], { type: "image", url: "data:image/jpeg;base64," + jpeg.toString("base64") })
+})

@@ -22,6 +22,10 @@ an agent can update its attention, conditioning, model and authority.
 
 an agent can look at anything it has permission to observe. revisiting experiences records a reference to their permanent indices. resolution reads their current contents under current authority, without adding experiences or triggering reactions. revoked access makes a reference unavailable.
 
+`look` at `@a/stream[42]/asset` opens the image attached to experience 42. it requires the same authority as `@a/stream[42]`. a standalone image thought such as `![photo](assets/photo.png)` identifies a file in that agent’s `stream/assets/`. there is no directory or filename lookup. ordinary stream looks return only the link.
+
+the observation stores a live reference, not a copy. only direct asset look observations in attention request previews, for the two most recently opened distinct available references. resolution rechecks the source and authority each reaction. removing the observation from attention, redacting the attachment or revoking access stops delivery. nested references and conditioning alone do not attach images. png, jpeg, webp and gif inputs up to 32 mib and 40 megapixels yield a single jpeg preview up to 1800 pixels on the long edge.
+
 `look` at `@a/attention` or `@a/conditioning` records a live reference. resolution returns the current selected experiences, including their metadata and resolved references. conditioning also includes each reward and its action index. nested references require current look authority for every reader along the path. circular references become unavailable.
 
 `point({name: "draft", index: 42})` names an existing experience in the acting agent's own stream. assigning the name again moves it. index null clears the name. pointers are reconstructed from successful point actions. `look` at `@a/stream[draft]` records a reference to the experience named at that moment, or null if unset. moving or clearing a pointer leaves earlier references unchanged.

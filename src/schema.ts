@@ -4,6 +4,7 @@ const id = z.string().regex(/^[\p{L}\p{N}_-]+$/u)
 const address = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*(?:\/[\p{L}\p{N}_/-]+(?:\[\d+(?:-\d+)?\])?)?$/u)
 const pointer = z.string().regex(/^[\p{L}_][\p{L}\p{N}_-]*$/u)
 const streamLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[(?:[\p{L}_][\p{L}\p{N}_-]*|-[1-9]\d*:?)\]$/u)
+const assetLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[\d+\]\/asset$/u)
 const index = z.int().nonnegative()
 const range = z.union([index, z.tuple([index, index])])
 const openRange = z.tuple([index, z.null()])
@@ -42,8 +43,8 @@ export const actionSchema = z.discriminatedUnion("function", [
   action("revoke", byIndex).describe("i use the index of the original grant."),
   action("point", z.strictObject({ name: pointer, index: index.nullable() }))
     .describe("i name an experience in my stream. reusing the name moves it. a null index clears it."),
-  action("look", z.strictObject({ target: z.union([address, streamLookup]), reactToResult }))
-    .describe("i can add /stream, /attention, /conditioning, /authority, /tools, /subagents or /subscriptions to an agent's address. /attention and /conditioning give live references to the selected experiences and conditioning rewards. /stream gives the length. /stream[2-5] includes both ends. /stream[-1] is the latest experience. /stream[-10:] gives up to ten recent experiences. /stream[draft] follows a named pointer. i see the current contents of a reference in resolved if i still have access."),
+  action("look", z.strictObject({ target: z.union([address, streamLookup, assetLookup]), reactToResult }))
+    .describe("i can add /stream, /attention, /conditioning, /authority, /tools, /subagents or /subscriptions to an agent's address. /attention and /conditioning give live references to the selected experiences and conditioning rewards. /stream gives the length. /stream[2-5] includes both ends. /stream[-1] is the latest experience. /stream[-10:] gives up to ten recent experiences. /stream[draft] follows a named pointer. /stream[42]/asset opens an attached image. the two latest distinct image looks in my attention include previews. i see the current contents of a reference in resolved if i still have access."),
   action("message", z.strictObject({ to: address, message: z.string(), reactToResult }))
     .describe("i address the intended agent. rootnet follows its redirects. incoming messages have the original sender's action in metadata.source and intended recipient in metadata.to. a receipt confirms delivery."),
   action("redirect", z.strictObject({ to: address.nullable() }))
@@ -122,6 +123,7 @@ export type Range = z.infer<typeof range> | z.infer<typeof openRange>
 export type IndexedExperience = Experience & { index: number; resolved?: Json }
 
 export type ModelRequest = {
+  images?: { index: number; jpeg: Buffer }[]
   model: Model
   system: string
   actions: z.core.JSONSchema.JSONSchema

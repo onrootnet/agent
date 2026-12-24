@@ -1,13 +1,15 @@
 import { existsSync, readdirSync } from "node:fs"
 import { basename, join } from "node:path"
 import { z } from "zod"
+import { imageName, preview } from "./assets.ts"
 import { AgentProcess } from "./agent.ts"
-import { creationSchema, now, reactsToResult, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
+import { creationSchema, now, reactsToResult, type Action, type Adapters, type Experience, type Grant, type Json, type ModelRequest } from "./schema.ts"
 import { initialState, split } from "./state.ts"
 import { Stream } from "./stream.ts"
 import { TimeAgent, timeAddress, timePrefix } from "./time.ts"
 
 type Agent = AgentProcess
+const assetTarget = /\/stream\[(\d+)\]\/asset$/
 
 // Nested looks must be visible to every reader along the path.
 export type Resolution = {
@@ -142,6 +144,7 @@ export class AgentRuntime {
   }
 
   private authorize(actor: string, permission: Grant["permission"], target: string) {
+    if (permission === "look" && assetTarget.test(target)) target = target.slice(0, -"/asset".length)
     const owner = this.get(split(target).owner)
     if (!this.allowed(actor, owner, permission, target)) throw Error("permission denied")
     return owner
@@ -188,6 +191,8 @@ export class AgentRuntime {
       }
       return resource === "attention" ? agent.attention(next) : agent.conditioning(next)
     }
+    const asset = assetTarget.exec(target)
+    if (asset) return { name: imageName(stream.read(Number(asset[1]))) }
     const range = /^stream\[(\d+)(?:-(\d+))?\]$/.exec(resource)
     if (range) {
       const first = Number(range[1]), last = Number(range[2] ?? first)
@@ -214,6 +219,41 @@ export class AgentRuntime {
       case "subscriptions": return agent.subscriptions
       case "subagents": return subagents()
       default: throw Error("unknown resource")
+    }
+  }
+
+  // Only direct asset observations in attention opt into pixels. Nested looks,
+  // conditioning, callbacks and the browser receive descriptions, never buffers.
+  async attachImages(actor: Agent, request: ModelRequest, signal: AbortSignal) {
+    const selected = new Map<string, typeof request.attention[number]>()
+    for (const item of request.attention.slice().reverse()) {
+      if (item.type !== "observation" || item.metadata.function !== "look" || item.metadata.failed ||
+          item.metadata.redacted || !item.content || typeof item.content !== "object" || !("reference" in item.content)) continue
+      const target = item.content.reference
+      if (typeof target !== "string" || !assetTarget.test(target) || !item.resolved ||
+          typeof item.resolved !== "object" || !("name" in item.resolved) || selected.has(target)) continue
+      if (selected.size < 2) selected.set(target, item)
+      else item.resolved = { error: "image omitted: two newer assets in attention" }
+    }
+    const images = await Promise.all([...selected].reverse().map(async ([target, item]) => {
+      try {
+        const owner = this.authorize(actor.address, "look", target)
+        const index = Number(assetTarget.exec(target)![1])
+        const name = imageName(owner.stream.read(index))
+        const jpeg = await preview(owner.stream.directory, name)
+        return { target, item, index, name, jpeg }
+      } catch { item.resolved = { error: "image unavailable" } }
+    }))
+    if (signal.aborted) return
+    // Authority or source contents may have changed while decoding either image.
+    for (const image of images) {
+      if (!image) continue
+      const { target, item, index, name, jpeg } = image
+      try {
+        const owner = this.authorize(actor.address, "look", target)
+        if (imageName(owner.stream.read(index)) !== name) throw Error("asset changed")
+        ;(request.images ??= []).push({ index: item.index, jpeg })
+      } catch { item.resolved = { error: "reference unavailable" } }
     }
   }
 
@@ -272,6 +312,11 @@ export class AgentRuntime {
     if (target === timeAddress) return target
     const owner = this.authorize(actor.address, "look", target)
     const { resource } = split(target)
+    const asset = assetTarget.exec(target)
+    if (asset) {
+      imageName(owner.stream.read(Number(asset[1])))
+      return target
+    }
     const selector = /^stream\[(.+)\]$/.exec(resource)?.[1]
     if (!selector) return target
     const length = owner.stream.length

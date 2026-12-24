@@ -121,7 +121,7 @@ async function run(executable: string, cwd: string, request: ModelRequest | Thre
           threadId = result.thread.id
           const text = JSON.stringify({ conditioning: request.conditioning, attention: request.attention })
           const input: object[] = [{ type: "text", text, text_elements: [] }]
-          for (const { index, jpeg } of extras.images ?? []) {
+          for (const { index, jpeg } of [...(extras.images ?? []), ...(request.images ?? [])]) {
             input.push({ type: "text", text: "image from attention index " + index, text_elements: [] },
               { type: "image", url: "data:image/jpeg;base64," + jpeg.toString("base64") })
           }

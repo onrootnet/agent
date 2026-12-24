@@ -221,6 +221,8 @@ export class AgentProcess {
       let failure: string | undefined
       try {
         const request = this.buildRequest()
+        await this.runtime.attachImages(this, request, signal)
+        if (signal.aborted) return
         const outputStream = this.runtime.adapters.streamModel?.(request, signal, {
           address: this.address,
           canCall: (target, endpoint) => this.runtime.canCallExternal(this.address, target, endpoint)
