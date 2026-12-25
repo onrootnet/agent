@@ -28,15 +28,13 @@
     "prepack": "node scripts/build.mjs"
   },
   "dependencies": {
-    "sharp": "0.35.6",
-    "typescript": "~5.9.3",
     "zod": "4.6.7"
   },
   "bundleDependencies": [
-    "typescript",
     "zod"
   ],
   "devDependencies": {
-    "@types/node": "^24.0.0"
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
   }
 }

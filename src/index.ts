@@ -1,5 +1,4 @@
 export { AgentRuntime } from "./runtime.ts"
-export { streamCodex } from "./codex.ts"
 export type { AgentProcess } from "./agent.ts"
 export { creation, actionSchema, experienceSchema } from "./schema.ts"
 export type * from "./schema.ts"

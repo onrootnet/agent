@@ -35,7 +35,7 @@ test("tail lookups freeze inclusive references before the action, including crea
   }
 })
 
-test("pointers survive rebuild, reassignment, edits and redactions without copying the pointed content", t => {
+test("pointers survive rebuild, reassignment, edits and clearing without copying the pointed content", t => {
   const dir = folder(t)
   const runtime = new AgentRuntime()
   const agent = runtime.create(dir, [natural("a"), { type: "action",
@@ -50,14 +50,13 @@ test("pointers survive rebuild, reassignment, edits and redactions without copyi
   agent.act({ function: "point", args: { name: "__proto__", index: 0 } })
   assert.deepEqual(look(agent, "@a/stream[__proto__]").content, { reference: "@a/stream[0]" })
   assert.equal(look(agent, "@a/stream[constructor]").content, null)
-  rmSync(join(dir, "stream/metadata.json"))
   const next = new AgentRuntime().open(dir)
   assert.deepEqual(next.metadata, agent.metadata)
   next.act({ function: "point", args: { name: "draft", index: null } })
   assert.equal(look(next, "@a/stream[draft]").content, null)
   next.act({ function: "editExperience", args: { index, content: "corrected" } })
   assert.deepEqual(next.resolve([ref.index])[0]!.resolved, next.resolve([index]))
-  next.act({ function: "redactExperience", args: { index } })
+  next.act({ function: "editExperience", args: { index, content: "" } })
   assert.deepEqual(next.resolve([ref.index])[0]!.resolved, next.resolve([index]))
   assert(!JSON.stringify(next.resolve([ref.index])).includes("original"))
   const restored = new AgentRuntime().open(dir)
@@ -90,19 +89,15 @@ test("dynamic references respect stream authority and resolution checks current 
 test("ancestor looks resolve current model inputs and listen without changing the descendant", async t => {
   const runtime = new AgentRuntime({ async *streamModel() {} })
   const me = runtime.create(folder(t), [natural("me")])
-  me.act({ function: "create", args: [creation({ type: "artificial", id: "π", model: { provider: "test", name: "test" } })] })
+  me.act({ function: "createSubagent", args: [creation({ type: "artificial", id: "π", model: { provider: "test", name: "test" } })] })
   const pi = runtime.get("@me/@π")
   const note = pi.thought("past")
-  pi.act({ function: "addConditioning", args: { experiences: [note], reward: "remember" } })
-  pi.act({ function: "updateAttention", args: [[3, null]] })
+  pi.act({ function: "updateAttention", args: [[2, null]] })
   look(pi, pi.address + "/stream[1]")
   const before = pi.stream.length
   const attention = look(me, pi.address + "/attention")
-  const conditioning = look(me, pi.address + "/conditioning")
   assert.deepEqual(attention.content, { reference: pi.address + "/attention" })
-  assert.deepEqual(conditioning.content, { reference: pi.address + "/conditioning" })
   assert.deepEqual(attention.resolved, pi.buildRequest().attention)
-  assert.deepEqual(conditioning.resolved, pi.buildRequest().conditioning)
   const event = pi.address + "/events/experience/end"
   me.act({ function: "listen", args: { event } })
   assert.equal(pi.stream.length, before)
@@ -111,7 +106,6 @@ test("ancestor looks resolve current model inputs and listen without changing th
   assert.equal(me.stream.read(me.stream.length - 1).metadata.source, event)
   const end = me.stream.length
   assert.deepEqual(me.resolve([attention.index])[0]!.resolved, pi.buildRequest().attention)
-  assert.deepEqual(me.resolve([conditioning.index])[0]!.resolved, pi.buildRequest().conditioning)
   assert.equal(me.stream.length, end)
   await runtime.stop()
 })
@@ -133,4 +127,26 @@ test("context references check nested authority and revocation, and stop cycles"
   assert.match(JSON.stringify(look(a, "@a/attention").resolved), /reference unavailable/)
   a.act({ function: "listen", args: { event: "@b/events/experience/end" } })
   assert.equal(a.subscriptions.length, 0)
+})
+
+test("attention keeps order and duplicates, follows pointers, and leaves prior looks frozen", t => {
+  const dir = folder(t)
+  const agent = new AgentRuntime().create(dir, [natural("a")])
+  const one = agent.thought("one"), two = agent.thought("two")
+  const point = (index: number | null) => agent.act({ function: "point", args: { name: "focus", index } })
+  point(one)
+  const old = look(agent, "@a/stream[focus]")
+  const start = agent.stream.length
+  agent.act({ function: "updateAttention", args: [two, "focus", [one, two], [start, null]] })
+  const selected = () => agent.attention().map(row => row.index)
+  assert.deepEqual(selected(), [two, one, one, two, start])
+  point(two)
+  assert.deepEqual(selected(), [two, two, one, two, start, start + 1])
+  assert.deepEqual(agent.resolve([old.index])[0]?.resolved, agent.resolve([one]))
+  point(null)
+  assert.deepEqual(selected(), [two, one, two, start, start + 1, start + 2])
+  const invalid = agent.act({ function: "updateAttention", args: ["missing", [0, null]] })
+  assert.equal(agent.stream.read(invalid).metadata.rejected, true)
+  assert.equal(agent.metadata.attention, start)
+  assert.deepEqual(new AgentRuntime().open(dir).attention(), agent.attention())
 })

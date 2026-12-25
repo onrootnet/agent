@@ -3,7 +3,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { once } from "node:events"
-import { split } from "./state.ts"
+import { split } from "./stream.ts"
 import { AgentRuntime } from "./runtime.ts"
 import { actionSchema, type Adapters } from "./schema.ts"
 
@@ -22,7 +22,6 @@ async function body(request: IncomingMessage) {
 export async function serve(directory: string, port: number, adapters: Adapters) {
   const runtime = new AgentRuntime(adapters)
   const token = randomBytes(32).toString("base64url")
-  const html = readFileSync(new URL("./client.html", import.meta.url))
   const watchers = new Set<ServerResponse>()
   // A connection can hold a listen action open. Multiple tabs share the same
   // index, and subscriptions created independently never belong to a tab.
@@ -42,18 +41,13 @@ export async function serve(directory: string, port: number, adapters: Adapters)
     if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== "http://" + host)) {
       return json(403, { error: "invalid origin" })
     }
-    if (req.method === "GET" && req.url === "/") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-      return res.end(html)
-    }
-    if (req.headers.authorization !== "Bearer " + token) return json(401, { error: "open the link printed by rootnet" })
+    if (req.headers.authorization !== "Bearer " + token) return json(401, { error: "unauthorized" })
     try {
       const url = new URL(req.url!, "http://" + host)
       if (req.method === "GET" && url.pathname === "/api/session") {
         return json(200, { address: agent.address, type: agent.type, active: agent.active,
           subagents: runtime.inspect(agent, agent.address + "/subagents"),
-          subscriptions: agent.subscriptions.map(s => s.event), end: agent.stream.length - 1,
-          latestEvents: agent.metadata.latestEvents, completedCalls: agent.metadata.completedCalls })
+          subscriptions: agent.subscriptions.map(s => s.event), end: agent.stream.length - 1 })
       }
       if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/events") {
         let preview: (() => void) | undefined

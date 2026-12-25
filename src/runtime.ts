@@ -1,11 +1,9 @@
 import { existsSync, readdirSync } from "node:fs"
 import { basename, join } from "node:path"
 import { z } from "zod"
-import { imageName, preview } from "./assets.ts"
 import { AgentProcess } from "./agent.ts"
-import { creationSchema, now, reactsToResult, type Action, type Adapters, type Experience, type Grant, type Json, type ModelRequest } from "./schema.ts"
-import { initialState, split } from "./state.ts"
-import { Stream } from "./stream.ts"
+import { now, reactsToResult, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
+import { Stream, initialState, split } from "./stream.ts"
 import { TimeAgent, timeAddress, timePrefix } from "./time.ts"
 
 type Agent = AgentProcess
@@ -70,8 +68,7 @@ export class AgentRuntime {
   private checkSeed(seed: ReturnType<typeof initialState>) {
     if (seed.address === timeAddress) throw Error("@time is reserved by rootnet")
     if (this.agents.has(seed.address)) throw Error("agent already exists")
-    if (seed.redirect) this.messageDestination(seed.address, seed.redirect, true)
-    const type = creationSchema.parse(seed.entries[0]).content.type
+    const { type } = seed.first.content
     for (const { event } of seed.subscriptions) {
       if (event.startsWith(timePrefix)) continue
       const { owner, resource } = split(event)
@@ -110,10 +107,9 @@ export class AgentRuntime {
     if (this.agents.has(address)) throw Error("agent already open")
     const agent = new AgentProcess(this, address, stream)
     this.agents.set(address, agent)
-    for (const index of stream.metadata.subagents) {
-      const first = creationSchema.parse(stream.action(index, "create").args[0])
-      const child = this.openTree(join(directory, "@" + first.content.id), address)
-      if (child.address !== address + "/@" + first.content.id) throw Error("child identity mismatch")
+    for (const id of stream.metadata.subagents) {
+      const child = this.openTree(join(directory, "@" + id), address)
+      if (child.address !== address + "/@" + id) throw Error("child identity mismatch")
     }
     return agent
   }
@@ -153,7 +149,7 @@ export class AgentRuntime {
   canCallExternal(actor: string, target: string, endpoint: string) {
     const owner = this.agents.get(split(target).owner)
     return !!owner?.active && this.allowed(actor, owner, "call", target) &&
-      owner.tools.some(t => "endpoint" in t && t.endpoint === endpoint && owner.address + "/tools/" + t.id === target)
+      owner.tools.some(t => t.endpoint === endpoint && owner.address + "/tools/" + t.id === target)
   }
 
   canPreview(reader: Agent, owner: Agent, index: number) {
@@ -162,24 +158,14 @@ export class AgentRuntime {
       this.allowed(reader.address, owner, "look", owner.address + "/stream")
   }
 
-  private messageDestination(sender: string, to: string, settingRedirect = false): Agent {
-    const seen = new Set<string>()
-    // Validate a proposed edge as part of the graph, without the return exception.
-    if (settingRedirect) seen.add(sender)
-    let from = sender
-    while (true) {
-      if (seen.has(to)) throw Error("redirect cycle")
-      seen.add(to)
-      const agent = this.authorize(from, "message", to)
-      if (!agent.active) throw Error("recipient is retired")
-      const next = agent.metadata.redirect
-      if (!next || (!settingRedirect && seen.size === 1 && next === sender)) return agent
-      from = to
-      to = next
-    }
+  asset(actor: Agent, target: string) {
+    const match = assetTarget.exec(target)
+    if (!match || !this.adapters.assetName) throw Error("asset unavailable")
+    const { stream } = this.authorize(actor.address, "look", target)
+    return { directory: stream.directory, name: this.adapters.assetName(stream.read(Number(match[1]))) }
   }
 
-  inspect(actor: Agent, target: string, byteLimit = Infinity, resolution?: Resolution): Json {
+  inspect(actor: Agent, target: string, resolution?: Resolution): Json {
     if (target === timeAddress) {
       return { address: timeAddress, type: "artificial", active: true, model: null,
         tools: [], subagents: [], events: [timePrefix + "<unix seconds>"] }
@@ -188,78 +174,38 @@ export class AgentRuntime {
     for (const reader of resolution?.readers ?? []) this.authorize(reader, "look", target)
     const { resource } = split(target)
     const { stream, metadata: m } = agent
-    if (resource === "attention" || resource === "conditioning") {
+    if (resource === "attention") {
       const path = resolution?.path ?? []
       if (path.includes(target) || path.length >= 16) throw Error("recursive reference")
       const next = {
         readers: [...(resolution?.readers ?? []), actor.address], path: [...path, target],
-        budget: resolution?.budget ?? { bytes: Math.min(byteLimit, 64 * 1024 * 1024) }
+        budget: resolution?.budget ?? { bytes: 64 * 1024 * 1024 }
       }
-      return resource === "attention" ? agent.attention(next) : agent.conditioning(next)
+      return agent.attention(next)
     }
     const asset = assetTarget.exec(target)
-    if (asset) return { name: imageName(stream.read(Number(asset[1]))) }
+    if (asset) return { name: this.asset(actor, target).name }
     const range = /^stream\[(\d+)(?:-(\d+))?\]$/.exec(resource)
     if (range) {
       const first = Number(range[1]), last = Number(range[2] ?? first)
       if (first < 0 || last < first || last >= stream.length) throw Error("invalid stream range")
-      const bytes = (m.offsets[last + 1] ?? m.bytes) - m.offsets[first]!
-      if (resolution && (resolution.budget.bytes -= bytes) < 0) throw Error("reference too large")
-      if (bytes > byteLimit) throw Error("callback stream read exceeds 256 kib")
-      return Array.from({ length: last - first + 1 }, (_, n) => ({ index: first + n, ...stream.read(first + n) }))
+      return Array.from({ length: last - first + 1 }, (_, n) => ({ index: first + n, ...stream.read(first + n, resolution?.budget) }))
     }
     if (resource.startsWith("tools/")) {
       const tool = agent.tools.find(t => "tools/" + t.id === resource)
       if (!tool) throw Error("unknown tool")
       return tool
     }
-    const subagents = () => m.subagents.map(i => agent.address + "/@" +
-      creationSchema.parse(stream.action(i, "create").args[0]).content.id)
+    const subagents = () => m.subagents.map(id => agent.address + "/@" + id)
     switch (resource) {
       case "": return { address: agent.address, type: agent.type, active: agent.active, model: agent.model,
         tools: agent.tools.map(t => t.id), subagents: subagents() }
       case "stream": return { length: stream.length }
       case "tools": return agent.tools
       case "authority": return agent.grants
-      case "redirect": return m.redirect
       case "subscriptions": return agent.subscriptions
       case "subagents": return subagents()
       default: throw Error("unknown resource")
-    }
-  }
-
-  // Only direct asset observations in attention opt into pixels. Nested looks,
-  // conditioning, callbacks and the browser receive descriptions, never buffers.
-  async attachImages(actor: Agent, request: ModelRequest, signal: AbortSignal) {
-    const selected = new Map<string, typeof request.attention[number]>()
-    for (const item of request.attention.slice().reverse()) {
-      if (item.type !== "observation" || item.metadata.function !== "look" || item.metadata.failed ||
-          item.metadata.redacted || !item.content || typeof item.content !== "object" || !("reference" in item.content)) continue
-      const target = item.content.reference
-      if (typeof target !== "string" || !assetTarget.test(target) || !item.resolved ||
-          typeof item.resolved !== "object" || !("name" in item.resolved) || selected.has(target)) continue
-      if (selected.size < 2) selected.set(target, item)
-      else item.resolved = { error: "image omitted: two newer assets in attention" }
-    }
-    const images = await Promise.all([...selected].reverse().map(async ([target, item]) => {
-      try {
-        const owner = this.authorize(actor.address, "look", target)
-        const index = Number(assetTarget.exec(target)![1])
-        const name = imageName(owner.stream.read(index))
-        const jpeg = await preview(owner.stream.directory, name)
-        return { target, item, index, name, jpeg }
-      } catch { item.resolved = { error: "image unavailable" } }
-    }))
-    if (signal.aborted) return
-    // Authority or source contents may have changed while decoding either image.
-    for (const image of images) {
-      if (!image) continue
-      const { target, item, index, name, jpeg } = image
-      try {
-        const owner = this.authorize(actor.address, "look", target)
-        if (imageName(owner.stream.read(index)) !== name) throw Error("asset changed")
-        ;(request.images ??= []).push({ index: item.index, jpeg })
-      } catch { item.resolved = { error: "reference unavailable" } }
     }
   }
 
@@ -320,7 +266,7 @@ export class AgentRuntime {
     const { resource } = split(target)
     const asset = assetTarget.exec(target)
     if (asset) {
-      imageName(owner.stream.read(Number(asset[1])))
+      this.asset(actor, target)
       return target
     }
     const selector = /^stream\[(.+)\]$/.exec(resource)?.[1]
@@ -344,7 +290,7 @@ export class AgentRuntime {
   }
 
   // Prepare validates before recording. The returned effect runs only after the append.
-  prepare(actor: Agent, a: Action, source: string): (internal: boolean) => void | Json | Promise<void> {
+  prepare(actor: Agent, a: Action, source: string): () => void | Promise<void> {
     const address = actor.address
     const result = (value: Json) => actor.result(a.function, source, value, false, reactsToResult(a))
     switch (a.function) {
@@ -366,33 +312,23 @@ export class AgentRuntime {
         break
       case "emit":
         return () => this.publish(actor, a.args.event, a.args.payload)
-      case "redirect":
-        if (a.args.to) this.messageDestination(address, a.args.to, true)
-        break
       case "message": {
         if (split(a.args.to).resource) throw Error("expected an agent address")
-        const recipient = this.messageDestination(address, a.args.to)
+        const recipient = this.authorize(address, "message", a.args.to)
+        if (!recipient.active) throw Error("recipient is retired")
         return () => {
           recipient.experience({ type: "observation", content: a.args.message,
             metadata: { timestamp: now(), function: "message", source, to: a.args.to } })
           result("delivered")
-          return { delivered: true }
         }
       }
       case "look": {
         const target = this.lookup(actor, a.args.target)
-        return internal => {
+        return () => {
           if (target === null) return result(null)
           const { resource } = split(target)
-          if (!resource.startsWith("stream[") && resource !== "attention" && resource !== "conditioning") {
-            const value = this.inspect(actor, target)
-            result(value)
-            return value
-          }
-          // Reading a page is deferred until resolution, except for synchronous callbacks.
-          const rows = internal ? this.inspect(actor, target, 256 * 1024) : null
-          result({ reference: target })
-          return Array.isArray(rows) && /\[\d+\]$/.test(target) ? rows[0]! : rows
+          result(resource.startsWith("stream[") || resource === "attention"
+            ? { reference: target } : this.inspect(actor, target))
         }
       }
       case "call": {
@@ -400,31 +336,27 @@ export class AgentRuntime {
         if (!owner.active) throw Error("tool owner is retired")
         const tool = owner.tools.find(t => owner.address + "/tools/" + t.id === a.args.tool)
         if (!tool) throw Error("unknown tool")
-        if ("execute" in tool) {
-          return () => result(owner.invoke(tool.execute, a.args.input, source))
-        }
         const call = this.adapters.callTool
         if (!call) throw Error("missing tool adapter")
         return async () => {
           result(z.json().parse(await call(tool, a.args.input, address, a.args.tool)))
         }
       }
-      case "create": {
+      case "createSubagent": {
         const seed = initialState(a.args, address)
-        const first = creationSchema.parse(seed.entries[0])
+        const { first } = seed
         if (first.content.type !== "artificial") throw Error("can only create artificial agents")
         this.checkSeed(seed)
         const directory = join(actor.stream.directory, "@" + first.content.id)
         if (existsSync(directory)) throw Error("agent directory already exists")
         first.metadata.source = source
-        seed.entries[0] = first
         return () => { this.start(directory, seed.address, seed.entries) }
       }
-      case "retire":
-      case "activate": {
+      case "retireSubagent":
+      case "activateSubagent": {
         const target = this.get(a.args.target)
         if (!target.address.startsWith(address + "/@")) throw Error("expected a descendant")
-        if (target.active === (a.function === "activate")) throw Error("already in that state")
+        if (target.active === (a.function === "activateSubagent")) throw Error("already in that state")
         return () => {
           target.experience({ type: "observation", content: a.function,
             metadata: { timestamp: now(), function: a.function, source } })

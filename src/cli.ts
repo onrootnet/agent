@@ -6,10 +6,6 @@ import { parseArgs } from "node:util"
 import { serve } from "./host.ts"
 import { AgentRuntime, memberDirectories } from "./runtime.ts"
 import { creation, type Adapters } from "./schema.ts"
-import { codexPath, streamCodex } from "./codex.ts"
-import { providerFor } from "./providers.ts"
-import { configuredComputer } from "./computer.ts"
-
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
 const help = `rootnet ${version}
 
@@ -32,7 +28,7 @@ function initialize(directory: string) {
   if (!/^@[\p{L}\p{N}_-]+$/u.test(name)) throw Error("choose an agent directory, e.g. rootnet init @me")
   if (existsSync(join(directory, "stream"))) throw Error("stream exists. run rootnet in " + directory)
   if (existsSync(join(dirname(directory), "stream", "lines.jsonl"))) {
-    throw Error("use the parent's create action to add a subagent")
+    throw Error("use the parent's createSubagent action to add a subagent")
   }
   new AgentRuntime().create(directory, [creation({ type: "natural", id: name.slice(1), model: null })])
   console.log("created " + name + "\n\n  " + (directory === process.cwd() ? "" : "cd " + JSON.stringify(directory) + "\n  ") + "rootnet")
@@ -62,12 +58,12 @@ function lock(directory: string) {
 
 async function loadAdapters(path: string | undefined): Promise<Adapters> {
   if (!path) return {}
-  const { providers, streamModel, callTool, describe, images, onError } = await import(pathToFileURL(resolve(path)).href)
+  const { providers, streamModel, callTool, assetName, onError } = await import(pathToFileURL(resolve(path)).href)
   if (!providers && !streamModel && !callTool) throw Error("export providers, streamModel or callTool from " + path)
-  for (const fn of [streamModel, callTool, describe, images, onError, ...Object.values(providers ?? {})]) {
+  for (const fn of [streamModel, callTool, assetName, onError, ...Object.values(providers ?? {})]) {
     if (fn !== undefined && typeof fn !== "function") throw Error("expected adapter functions in " + path)
   }
-  return { providers, streamModel, callTool, describe, images, onError }
+  return { providers, streamModel, callTool, assetName, onError }
 }
 
 async function main() {
@@ -95,16 +91,15 @@ async function main() {
   }
   for (const member of memberDirectories(path)) lock(member)
   const module = values.adapters ?? process.env.ROOTNET_ADAPTERS
-  const adapters = module ? await loadAdapters(module) : configuredComputer(path) ?? {}
+  const adapters = module ? await loadAdapters(module) : {}
   const host = await serve(path, port, adapters)
   console.log("\n  rootnet " + version + "\n")
   const width = Math.max(...host.agents.map(a => [...a.address].length)) + 4
   for (const a of host.agents) {
     let status = a.active ? "active" : "retired"
-    if (a.active && a.type === "artificial") {
-      const provider = providerFor(adapters, a.model!.provider)
-      status = !provider ? "no model adapter" : provider !== streamCodex ? "resting"
-        : codexPath() ? "resting · codex" : "codex not found"
+    if (a.active && a.model) {
+      status = adapters.streamModel || Object.hasOwn(adapters.providers ?? {}, a.model.provider)
+        ? "resting" : "no model adapter"
     }
     console.log("  " + a.address.padEnd(width) + status)
   }

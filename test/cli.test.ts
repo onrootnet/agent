@@ -63,7 +63,7 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
     const api = url.origin + "/api/"
     assert.equal((await fetch(api + "stream")).status, 401)
     assert.equal((await fetch(api + "stream", { headers: { ...headers, origin: "https://example.org" } })).status, 403)
-    assert.match(await (await fetch(url.origin)).text(), /<title>rootnet/)
+    assert.equal((await fetch(url.origin, { headers })).status, 404)
     if (!restart) {
       assert.match(command(dir, "--port", "0").stderr, /already running/)
       const thought = await fetch(api + "thought", { headers, method: "POST", body: "test" })
@@ -83,7 +83,7 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
       const page = await (await fetch(api + "stream", { headers })).json()
       assert.equal(page.end, 3)
       assert(!("resolved" in page.entries[3]))
-      const body = JSON.stringify({ function: "create", args: [
+      const body = JSON.stringify({ function: "createSubagent", args: [
         creation({ type: "artificial", id: "π", model: { provider: "mock", name: "demo" } })
       ] })
       assert.equal((await fetch(api + "action", { headers, method: "POST", body })).status, 201)
@@ -98,7 +98,7 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
     assert(!existsSync(join(dir, "stream/.rootnet.pid")))
     assert(!existsSync(descriptor))
     const lines = readFileSync(join(dir, "@π/stream/lines.jsonl"), "utf8").trim().split("\n")
-    assert.equal(lines.length, 2)
-    assert.equal(JSON.parse(lines[1]!).content, "hello")
+    assert.equal(lines.length, 4)
+    assert.equal(JSON.parse(lines[2]!).content, "hello")
   }
 })

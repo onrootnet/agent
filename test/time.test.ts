@@ -66,7 +66,6 @@ test("restart delivers overdue times in order and replay never repeats them", as
   assert.deepEqual([4, 5].map(i => reopened.stream.read(i).metadata.source), [event(2), event(6)])
   assert.equal(reopened.subscriptions.length, 1)
   await second.stop()
-  rmSync(join(dir, "stream", "metadata.json"))
   const final = new AgentRuntime().open(dir)
   assert.equal(final.stream.length, 6)
   t.mock.timers.tick(3000)
@@ -79,17 +78,17 @@ test("a seeded alarm waits through retirement and wakes the reactivated agent", 
   const requests: ModelRequest[] = []
   const rt = new AgentRuntime({ async *streamModel(request) { requests.push(request) } })
   const me = rt.create(dir, [natural("me")])
-  me.act({ function: "create", args: [artificial(), {
+  me.act({ function: "createSubagent", args: [artificial(), {
     type: "action", content: { function: "listen", args: { event: event(5), experience: 0 } },
     metadata: { timestamp: new Date().toISOString() }
   }] })
   const child = rt.get("@me/@π")
   await rt.idle()
-  me.act({ function: "retire", args: { target: child.address } })
+  me.act({ function: "retireSubagent", args: { target: child.address } })
   t.mock.timers.tick(6000)
-  assert.equal(child.stream.length, 3)
+  assert.equal(child.stream.length, 5)
   assert.equal(requests.length, 1)
-  me.act({ function: "activate", args: { target: child.address } })
+  me.act({ function: "activateSubagent", args: { target: child.address } })
   await rt.idle()
   assert.equal(requests.length, 2)
   assert.equal(requests.at(-1)?.attention.at(-1)?.metadata.source, event(5))
