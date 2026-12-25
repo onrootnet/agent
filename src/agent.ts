@@ -153,7 +153,7 @@ export class AgentProcess {
     return {
       address: this.address,
       asset: target => this.runtime.asset(this, target),
-      canCall: (target, endpoint) => this.runtime.canCallExternal(this.address, target, endpoint)
+      image: index => this.runtime.toolImage(this, index)
     }
   }
 

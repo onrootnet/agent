@@ -18,7 +18,8 @@
   },
   "files": [
     "dist",
-    "specification.md"
+    "specification.md",
+    "adapters"
   ],
   "scripts": {
     "dev": "node src/cli.ts",
@@ -28,7 +29,8 @@
     "prepack": "node scripts/build.mjs"
   },
   "dependencies": {
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "sharp": "0.35.6"
   },
   "bundleDependencies": [
     "zod"

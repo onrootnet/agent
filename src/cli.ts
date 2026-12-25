@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } fro
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
+import { endpoints } from "./endpoints.ts"
 import { serve } from "./host.ts"
 import { AgentRuntime, memberDirectories } from "./runtime.ts"
 import { creation, type Adapters } from "./schema.ts"
@@ -58,12 +59,12 @@ function lock(directory: string) {
 
 async function loadAdapters(path: string | undefined): Promise<Adapters> {
   if (!path) return {}
-  const { providers, streamModel, callTool, assetName, onError } = await import(pathToFileURL(resolve(path)).href)
+  const { providers, streamModel, callTool, toolImage, assetName, onError } = await import(pathToFileURL(resolve(path)).href)
   if (!providers && !streamModel && !callTool) throw Error("export providers, streamModel or callTool from " + path)
-  for (const fn of [streamModel, callTool, assetName, onError, ...Object.values(providers ?? {})]) {
+  for (const fn of [streamModel, callTool, toolImage, assetName, onError, ...Object.values(providers ?? {})]) {
     if (fn !== undefined && typeof fn !== "function") throw Error("expected adapter functions in " + path)
   }
-  return { providers, streamModel, callTool, assetName, onError }
+  return { providers, streamModel, callTool, toolImage, assetName, onError }
 }
 
 async function main() {
@@ -91,7 +92,8 @@ async function main() {
   }
   for (const member of memberDirectories(path)) lock(member)
   const module = values.adapters ?? process.env.ROOTNET_ADAPTERS
-  const adapters = module ? await loadAdapters(module) : {}
+  const adapters = await loadAdapters(module)
+  if (!adapters.callTool) Object.assign(adapters, endpoints(join(path, ".runtime", "tools")))
   const host = await serve(path, port, adapters)
   console.log("\n  rootnet " + version + "\n")
   const width = Math.max(...host.agents.map(a => [...a.address].length)) + 4

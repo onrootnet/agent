@@ -14,7 +14,9 @@ leave the runtime running and open the [client](https://github.com/onrootnet/cli
 
 the stream is the source of agent state. attention selects the experiences sent to the model. the runtime resolves references, checks permissions, executes actions and logs each reaction. the [specification](specification.md) covers these rules.
 
-model providers and executable tools live outside this package. pass a trusted module with `--adapters /path/to/adapter.mjs` or `ROOTNET_ADAPTERS`. a minimal provider can run without network access.
+for codex, run `node src/cli.ts ../@root --adapters ./adapters/codex.ts`. this adapter uses the local codex login and an isolated thread per reaction. it supports asset previews and tool images. select a different provider by passing its module to `--adapters` or `ROOTNET_ADAPTERS`.
+
+a minimal provider can run without network access.
 
 ```js
 export const providers = {
@@ -26,7 +28,9 @@ export const providers = {
 }
 ```
 
-an agent with `model: { provider: "demo", name: "example" }` uses that provider. the [adapter interface](src/schema.ts) also supports a `streamModel` fallback. the optional third parameter supplies the caller’s address, authorized asset lookup and tool access checks. a provider should stop on cancellation and release its resources on iterator close.
+an agent with `model: { provider: "demo", name: "example" }` uses that provider. the [adapter interface](src/schema.ts) also supports a `streamModel` fallback. the third parameter supplies the caller’s address and authorized access to assets and tool images. a provider should stop on cancellation and release its resources on iterator close.
+
+the cli resolves `rootnet:name` to `.runtime/tools/name.sock` inside the running tree. start the services separately. their code can live anywhere. the runtime never executes files from an agent directory. a service receives `POST /call` with `{caller, target, input}` as json. respond with a json value on success or `{error}` on failure. for results containing `imageId`, `POST /image` receives the same envelope with the id as input and returns a base64 jpeg string or null.
 
 a host can export `callTool(tool, input, caller, target)` to handle authorized calls. check that the target, caller and endpoint match the intended operation. tool arguments, results and errors can appear in streams.
 

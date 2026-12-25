@@ -127,7 +127,7 @@ export type ModelAdapter = (request: ModelRequest, signal: AbortSignal, context:
 export type ToolContext = {
   address: string
   asset: (target: string) => { directory: string; name: string }
-  canCall: (target: string, endpoint: string) => boolean
+  image: (index: number) => Promise<Buffer | undefined>
 }
 
 export type Adapters = {
@@ -135,6 +135,7 @@ export type Adapters = {
   streamModel?: ModelAdapter
   assetName?: (entry: Experience) => string
   callTool?: (tool: Tool, input: Json, caller: string, target: string) => Promise<Json>
+  toolImage?: (tool: Tool, id: string, caller: string, target: string) => Promise<Buffer | undefined>
   onError?: (error: unknown, agent: string) => void
 }
 

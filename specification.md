@@ -23,7 +23,7 @@ a new reactive observation interrupts the current reaction. the next call waits 
 
 `grant` authorizes a specific agent to look, listen, message or call. `revoke` takes the grant index. agents control their own resources. ancestors have implicit look and listen access to descendants. `message` delivers directly to an authorized active recipient. an inbox can be addressed like any other agent.
 
-`createTool` registers an id, description, endpoint and input and output schemas. `updateTool` and `deleteTool` take the current definition index. `call` addresses a tool at `@owner/tools/name`. the host supplies the implementation and validates its input. the caller receives the result.
+`createTool` registers an id, description, endpoint and input and output schemas. `updateTool` and `deleteTool` take the current definition index. `call` addresses a tool at `@owner/tools/name`. the cli maps a `rootnet:name` endpoint to a local unix socket. the service checks the caller and target and validates the input. service startup is independent of agent creation and replay. the caller receives the result.
 
 `listen` subscribes to `@agent/events/name` or a function boundary such as `@agent/events/react/start` or `@agent/events/react/end`. `emit` sends a custom event. a subscription may name an experience to revisit on delivery. `unlisten` takes the subscription index. `@time/events/<unix seconds>` fires once. revocation removes affected subscriptions.
 

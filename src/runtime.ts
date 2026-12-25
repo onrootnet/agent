@@ -146,10 +146,30 @@ export class AgentRuntime {
     return owner
   }
 
-  canCallExternal(actor: string, target: string, endpoint: string) {
-    const owner = this.agents.get(split(target).owner)
-    return !!owner?.active && this.allowed(actor, owner, "call", target) &&
-      owner.tools.some(t => t.endpoint === endpoint && owner.address + "/tools/" + t.id === target)
+  private toolFor(actor: string, target: string) {
+    const owner = this.authorize(actor, "call", target)
+    if (!owner.active) throw Error("tool owner is retired")
+    const tool = owner.tools.find(t => owner.address + "/tools/" + t.id === target)
+    if (!tool) throw Error("unknown tool")
+    return tool
+  }
+
+  // Only a successful result of this agent's own authorized call can supply a preview.
+  async toolImage(actor: Agent, index: number) {
+    const fetch = this.adapters.toolImage
+    if (!fetch) return
+    const row = actor.stream.read(index)
+    if (row.type !== "observation" || row.metadata.function !== "call" || row.metadata.failed ||
+        row.metadata.redacted || !row.content || typeof row.content !== "object" ||
+        !("imageId" in row.content) || typeof row.content.imageId !== "string") return
+    const source = row.metadata.source ?? ""
+    const from = Number(/\/stream\[(\d+)\]$/.exec(source)?.[1])
+    if (!(from < index) || source !== actor.address + "/stream[" + from + "]") return
+    const action = actor.stream.action(from, "call")
+    const target = action.args.tool
+    const tool = this.toolFor(actor.address, target)
+    const image = await fetch(tool, row.content.imageId, actor.address, target)
+    if (this.toolFor(actor.address, target).index === tool.index) return image
   }
 
   canPreview(reader: Agent, owner: Agent, index: number) {
@@ -332,10 +352,7 @@ export class AgentRuntime {
         }
       }
       case "call": {
-        const owner = this.authorize(address, "call", a.args.tool)
-        if (!owner.active) throw Error("tool owner is retired")
-        const tool = owner.tools.find(t => owner.address + "/tools/" + t.id === a.args.tool)
-        if (!tool) throw Error("unknown tool")
+        const tool = this.toolFor(address, a.args.tool)
         const call = this.adapters.callTool
         if (!call) throw Error("missing tool adapter")
         return async () => {
