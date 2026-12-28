@@ -31,8 +31,9 @@ function updateMetadata(m: AgentMetadata, entry: Experience, index: number) {
   const a = entry.content
   switch (a.function) {
     case "point":
-      if (a.args.index === null) delete m.pointers[a.args.name]
-      else m.pointers[a.args.name] = a.args.index
+    case "updatePointer":
+      if ((a.function === "point" ? a.args.index : a.args.selection) === null) delete m.pointers[a.args.name]
+      else m.pointers[a.args.name] = index
       break
     case "updateAttention": m.attention = index; break
     case "updateModel": m.model = index; break
@@ -82,7 +83,7 @@ export class Stream {
     this.first = creationSchema.parse(this.read(0))
     for (const [index, row] of this.rows.entries()) {
       const entry = JSON.parse(row)
-      // Retired operations stay in history. Only old child creation affects the tree.
+      // Replay old streams without rewriting their entries.
       if (entry.type === "action") {
         const action = entry.content
         if (action.function === "create") action.function = "createSubagent"
@@ -107,6 +108,31 @@ export class Stream {
     const row = this.read(index)
     if (row.type !== "action" || row.content.function !== fn) throw Error("invalid " + fn + " pointer")
     return row.content as Extract<Action, { function: K }>
+  }
+
+  pointer(name: string) {
+    const index = this.state.pointers[name]
+    return index === undefined ? null : selectionAt(this.read(index))
+  }
+
+  *ranges(selection: Range[]) {
+    const stack = [...selection].reverse()
+    while (stack.length) {
+      const item = stack.pop()!
+      if (typeof item !== "string") yield item
+      else {
+        // Old streams could clear a name still used in attention.
+        const nested = this.pointer(item) ?? []
+        for (let i = nested.length - 1; i >= 0; i--) stack.push(nested[i]!)
+      }
+    }
+  }
+
+  *indices(selection: Range[], length = this.length) {
+    for (const range of this.ranges(selection)) {
+      const [start, last] = bounds(range, length)
+      for (let i = start; i <= last; i++) yield i
+    }
   }
 
   append(entry: Experience) {
@@ -150,16 +176,14 @@ function bounds(range: Exclude<Range, string>, length: number) {
   return [start, last] as const
 }
 
-export function* indices(ranges: Range[], length: number, pointers: Record<string, number>) {
-  for (const range of ranges) {
-    if (typeof range === "string") {
-      const index = pointers[range]
-      if (index !== undefined) yield index
-    } else {
-      const [start, last] = bounds(range, length)
-      for (let i = start; i <= last; i++) yield i
-    }
+function selectionAt(entry: Experience): Range[] {
+  if (entry.type === "action") {
+    const a = entry.content
+    if (a.function === "updateAttention") return a.args
+    if (a.function === "updatePointer" && a.args.selection) return a.args.selection
+    if (a.function === "point" && a.args.index !== null) return [a.args.index]
   }
+  throw Error("invalid selection")
 }
 
 export function toolAt(entry: Experience): Tool {
@@ -178,9 +202,34 @@ export function validateState(
   action: Action, owner: string, m: Readonly<AgentMetadata>, length: number, read: (index: number) => Experience
 ) {
   switch (action.function) {
-    case "point":
-      if (action.args.index !== null) read(action.args.index)
+    case "updatePointer": {
+      const { name, selection } = action.args
+      if (selection === null) {
+        const users = Object.entries(m.pointers)
+          .filter(([, i]) => selectionAt(read(i)).includes(name))
+          .map(([key]) => "pointer " + key)
+        if (m.attention !== null && selectionAt(read(m.attention)).includes(name)) users.push("attention")
+        if (users.length) throw Error("cannot delete " + name + ": referenced by " + users.join(", "))
+        break
+      }
+      // Only a path back to the changed name can introduce a cycle.
+      const seen = new Set<string>()
+      const pending: Range[] = [...selection]
+      while (pending.length) {
+        const item = pending.pop()!
+        if (typeof item !== "string") {
+          bounds(item, length)
+          continue
+        }
+        if (item === name) throw Error("pointer cycle through " + name)
+        if (seen.has(item)) continue
+        seen.add(item)
+        const index = m.pointers[item]
+        if (index === undefined) throw Error("unknown pointer " + item)
+        for (const child of selectionAt(read(index))) pending.push(child)
+      }
       break
+    }
     case "updateAttention": {
       const ranges = action.args
       const last = ranges.at(-1)
@@ -254,6 +303,7 @@ export function initialState(input: unknown[], parent?: string) {
       throw Error("reserved lifecycle or authority observation")
     }
     if (row.type === "action") {
+      if (row.content.function === "point") throw Error("use updatePointer")
       if (row.content.function === "react") throw Error("reserved runtime action")
       if (row.content.function === "createSubagent") throw Error("a synthetic creation cannot establish a child process")
       if (row.content.function === "updateModel" && first.content.type === "natural") throw Error("natural agent")

@@ -69,7 +69,7 @@ test("each action is an isolated native function and the turn contains only agen
   t.after(() => runtime.stop())
   const demo = runtime.create(directory, [agent()])
   const index = demo.thought("keep the spelling of MyFile")
-  demo.act({ function: "point", args: { name: "note", index } })
+  demo.act({ function: "updatePointer", args: { name: "note", selection: [index] } })
   demo.observe("check MyFile")
   await runtime.idle()
   const { args, init, thread, turn, cwd, hasKey } = JSON.parse(readFileSync(received, "utf8"))
@@ -148,7 +148,7 @@ test("live thoughts and actions reach the runtime before the turn ends", { timeo
     notify("item/agentMessage/delta",{itemId:"m",delta:"hel"})
     notify("item/agentMessage/delta",{itemId:"m",delta:"lo"})
     notify("item/completed",{item:{id:"m",type:"agentMessage",text:"hello!"}})
-    call("point",{name:"seen",index:2})
+    call("updatePointer",{name:"seen",selection:[2]})
     // Stay open until the runtime cancels the turn.
   `)
   const runtime = new AgentRuntime({ providers: { codex: streamCodex } })
@@ -160,7 +160,7 @@ test("live thoughts and actions reach the runtime before the turn ends", { timeo
   assert.deepEqual(drafts, ["hel", "hello", "hello!"])
   assert.equal(demo.stream.length, 4)
   assert.equal(demo.stream.read(2).content, "hello!")
-  assert.equal(demo.metadata.pointers.seen, 2)
+  assert.equal(demo.metadata.pointers.seen, 3)
   await runtime.stop()
 })
 
@@ -169,7 +169,7 @@ test("a malformed call preserves earlier work and returns an observation to the 
     if (JSON.parse(input).attention.length === 1) {
       call("updateAttention",{args:[[0,null]]})
       call("updateAttention",{args:[0,[1,"private"]]})
-      call("point",{name:"stale",index:0})
+      call("updatePointer",{name:"stale",selection:[0]})
     } else {
       item("agentMessage", JSON.parse(input).attention.at(-1).content.error)
     }
@@ -191,11 +191,11 @@ test("a malformed call preserves earlier work and returns an observation to the 
 
 for (const [name, code, error, length] of [
   ["unconfirmed isolation", "finish()", "isolated dynamic tools", 1],
-  ["duplicate call", 'call("point",{name:"x",index:0},"a"); call("point",{name:"x",index:0},"a")', "duplicate", 2],
+  ["duplicate call", 'call("updatePointer",{name:"x",selection:[0]},"a"); call("updatePointer",{name:"x",selection:[0]},"a")', "duplicate", 2],
   ["provider error", 'notify("error",{error:{message:"offline"},willRetry:true})', "offline", 1],
   ["incomplete turn", 'item("agentMessage","complete"); process.exit(1)', "closed before completing", 2],
   ["lost connection", 'notify("item/agentMessage/delta",{itemId:"m",delta:"partial"}); process.exit(1)', "closed before completing", 2],
-  ["failed turn", 'call("point",{name:"x",index:0}); notify("turn/completed",{turn:{id:turnId,status:"failed"}})', "turn failed", 2]
+  ["failed turn", 'call("updatePointer",{name:"x",selection:[0]}); notify("turn/completed",{turn:{id:turnId,status:"failed"}})', "turn failed", 2]
 ] as const) {
   test(name + " stops without replaying or losing prior output", async t => {
     const { directory, received } = fixture(t, code, name !== "unconfirmed isolation")

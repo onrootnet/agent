@@ -30,7 +30,7 @@ test("initial experiences project state without executing actions, then trigger 
     ai(), { type: "thought", content: "remember this", metadata },
     action({ function: "createTool", args: tool }),
     action({ function: "call", args: { tool: "@π/tools/computer", input: {} } }),
-    action({ function: "point", args: { name: "note", index: 1 } }),
+    action({ function: "updatePointer", args: { name: "note", selection: [1] } }),
     action({ function: "updateAttention", args: ["note", [4, null]] }),
     action({ function: "updateModel", args: { provider: "test", name: "b" } })
   ])
@@ -410,9 +410,9 @@ test("a registered provider streams one thought, then the runtime handles raw ca
         yield { type: "thoughtDelta", text: "one" }
         yield { type: "thoughtDelta", text: " thought" }
         yield { type: "thoughtEnd" }
-        yield { type: "call", name: "point", input: { name: "first", index: 2 } }
+        yield { type: "call", name: "updatePointer", input: { name: "first", selection: [2] } }
         yield { type: "call", name: "unknown", input: {} }
-        yield { type: "call", name: "point", input: { name: "stale", index: 1 } }
+        yield { type: "call", name: "updatePointer", input: { name: "stale", selection: [1] } }
       }
     }
   })
@@ -422,12 +422,12 @@ test("a registered provider streams one thought, then the runtime handles raw ca
   agent.watchThought(({ text }) => drafts.push(text))
   await runtime.idle()
   assert.equal(requests.length, 2)
-  assert(requests[0]!.tools.some(t => t.name === "point" && t.inputSchema.type === "object"))
+  assert(requests[0]!.tools.some(t => t.name === "updatePointer" && t.inputSchema.type === "object"))
   assert.deepEqual(drafts, ["one", "one thought"])
   assert.deepEqual(requests[1]!.attention.map(e => e.type),
     ["observation", "action", "thought", "action", "observation", "observation"])
   assert.equal(agent.stream.read(2).content, "one thought")
-  assert.equal(agent.metadata.pointers.first, 2)
+  assert.equal(agent.metadata.pointers.first, 3)
   assert.equal(agent.stream.read(5).metadata.failed, true)
   assert.deepEqual(agent.stream.read(5).content, { error: "unknown model function" })
 })
@@ -492,7 +492,7 @@ test("passive results never interrupt ongoing inference, including rejected and 
   const agent = runtime.create(folder(t), [ai()])
   const signal = await started.promise
   agent.act({ function: "look", args: { target: "@π", reactToResult: false } })
-  agent.act({ function: "point", args: { index: 100, name: "invalid" }, reactToResult: false })
+  agent.act({ function: "updatePointer", args: { selection: [100], name: "invalid" }, reactToResult: false })
   assert.equal(last(agent).metadata.failed, true)
   agent.act({ function: "createTool", args: { id: "api", endpoint: "api", description: "", input: {}, output: {} } })
   agent.act({ function: "call", args: { tool: "@π/tools/api", input: null }, reactToResult: false })

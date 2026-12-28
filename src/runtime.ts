@@ -205,11 +205,19 @@ export class AgentRuntime {
     }
     const asset = assetTarget.exec(target)
     if (asset) return { name: this.asset(actor, target).name }
-    const range = /^stream\[(\d+)(?:-(\d+))?\]$/.exec(resource)
-    if (range) {
-      const first = Number(range[1]), last = Number(range[2] ?? first)
-      if (first < 0 || last < first || last >= stream.length) throw Error("invalid stream range")
-      return Array.from({ length: last - first + 1 }, (_, n) => ({ index: first + n, ...stream.read(first + n, resolution?.budget) }))
+    if (resource.startsWith("pointers/")) return stream.pointer(resource.slice("pointers/".length))
+    // A frozen pointer can contain several absolute ranges in any order.
+    const selector = /^stream\[([\d,-]+)\]$/.exec(resource)?.[1]
+    if (selector) {
+      const rows = []
+      for (const part of selector.split(",")) {
+        const range = /^(\d+)(?:-(\d+))?$/.exec(part)
+        if (!range) throw Error("invalid stream range")
+        const first = Number(range[1]), last = Number(range[2] ?? first)
+        if (last < first || last >= stream.length) throw Error("invalid stream range")
+        for (let index = first; index <= last; index++) rows.push({ index, ...stream.read(index, resolution?.budget) })
+      }
+      return rows
     }
     if (resource.startsWith("tools/")) {
       const tool = agent.tools.find(t => "tools/" + t.id === resource)
@@ -305,8 +313,10 @@ export class AgentRuntime {
       const first = Math.max(0, length - count)
       return owner.address + "/stream[" + first + (tail ? "-" + (length - 1) : "") + "]"
     }
-    const index = owner.metadata.pointers[selector]
-    return index === undefined ? null : owner.address + "/stream[" + index + "]"
+    const selection = owner.stream.pointer(selector)
+    if (!selection) return null
+    const parts = Array.from(owner.stream.ranges(selection), r => typeof r === "number" ? r : r.join("-"))
+    return owner.address + "/stream[" + parts.join(",") + "]"
   }
 
   // Prepare validates before recording. The returned effect runs only after the append.

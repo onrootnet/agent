@@ -1,6 +1,6 @@
 import { actionSchema, decodeCall, modelTools, now, reactsToResult, type Experience, type IndexedExperience,
   type Json, type ModelOutput, type ModelRequest, type Range, type ToolContext } from "./schema.ts"
-import { Stream, indices, lineAddress, toolAt, validateState } from "./stream.ts"
+import { Stream, lineAddress, toolAt, validateState } from "./stream.ts"
 import type { AgentRuntime, Resolution } from "./runtime.ts"
 
 type Draft = { text: string; timestamp: string; index: number }
@@ -126,7 +126,7 @@ export class AgentProcess {
 
   resolve(ranges: Range[], resolution?: Resolution, length = this.stream.length): IndexedExperience[] {
     const read = (index: number) => this.stream.read(index, resolution?.budget)
-    return Array.from(indices(ranges, length, this.metadata.pointers), index => {
+    return Array.from(this.stream.indices(ranges, length), index => {
       const entry = read(index)
       const item: IndexedExperience = { index, ...entry }
       if (entry.type === "observation" && !entry.metadata.redacted) {

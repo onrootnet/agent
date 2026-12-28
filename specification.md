@@ -4,12 +4,17 @@ each line in `stream/lines.jsonl` is a thought, action or observation with conte
 
 `editExperience` replaces the content of a thought or editable observation and appends the edit action atomically. use the empty string to clear text. previous edit actions retain their arguments. creation, actions, lifecycle, reaction results and authority changes are protected.
 
-attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries. `point` assigns a name to an existing index, moves it, or clears it with null. a name must exist when selected. a cleared name contributes nothing until reassigned.
+attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries.
+
+`updatePointer` names a nonempty selection of existing indices, closed ranges and other defined pointers. names expand in place using their current definitions. cycles are rejected. `selection: null` deletes a pointer only when neither attention nor another current pointer names it. rejected updates leave the previous definition in place. metadata maps each name to its defining action index. old `point` actions replay as single-index definitions or clears without rewriting history.
 
 ```jsonl
-{"function":"point","args":{"name":"plan","index":3}}
-{"function":"updateAttention","args":["plan",[8,10],[14,null]]}
+{"function":"updatePointer","args":{"name":"plan","selection":[[3,5],2]}}
+{"function":"updatePointer","args":{"name":"work","selection":["plan",8]}}
+{"function":"updateAttention","args":["work",[14,null]]}
 ```
+
+`/pointers/work` returns the unexpanded definition `["plan",8]`. `/stream[work]` freezes the selection as `/stream[3-5,2,8]`. moving `plan` later changes attention but not that reference.
 
 `look` records a result in the caller’s stream. an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners.
 

@@ -7,6 +7,7 @@ const streamLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\
 const assetLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[\d+\]\/asset$/u)
 const index = z.int().nonnegative()
 const range = z.union([index, z.tuple([index, index])])
+const selection = z.array(z.union([range, pointer])).min(1)
 const openRange = z.tuple([index, z.null()])
 const object = z.record(z.string(), z.json())
 const model = z.strictObject({ provider: z.string().min(1), name: z.string().min(1), options: object.optional() })
@@ -32,10 +33,10 @@ export const actionSchema = z.discriminatedUnion("function", [
   action("updateModel", model.nullable()),
   action("grant", grant).describe("Grant access to a resource owned by the caller."),
   action("revoke", byIndex).describe("Use the original grant index."),
-  action("point", z.strictObject({ name: pointer, index: index.nullable() }))
-    .describe("Name an experience. Reusing a name moves it, null clears it."),
+  action("updatePointer", z.strictObject({ name: pointer, selection: selection.nullable() }))
+    .describe("Name an ordered selection of indices, inclusive ranges and other pointers. Use null to delete an unused name."),
   action("look", z.strictObject({ target: z.union([address, streamLookup, assetLookup]), reactToResult }))
-    .describe("Read an agent or its /stream, /attention, /authority, /tools, /subagents or /subscriptions. Stream selectors include [2-5], [-1], [-10:], [name] and [42]/asset. References resolve with current access."),
+    .describe("Read an agent or its /stream, /attention, /pointers/name, /authority, /tools, /subagents or /subscriptions. Stream selectors include [2-5], [-1], [-10:], [name] and [42]/asset. References resolve with current access."),
   action("message", z.strictObject({ to: address, message: z.string(), reactToResult }))
     .describe("Deliver a message directly to the addressed agent."),
   action("emit", z.strictObject({ event: id, payload: z.json() })),
@@ -85,11 +86,13 @@ const metadata = z.strictObject({
   timestampSource: z.enum(["import", "migration"]).optional()
 })
 
+// Historical actions are readable but not callable.
+const point = action("point", z.strictObject({ name: pointer, index: index.nullable() }))
 const reaction = z.strictObject({ function: z.literal("react"), args: z.strictObject({}) })
 
 export const experienceSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("thought"), content: z.string(), metadata }),
-  z.strictObject({ type: z.literal("action"), content: z.union([actionSchema, reaction]), metadata }),
+  z.strictObject({ type: z.literal("action"), content: z.union([actionSchema, reaction, point]), metadata }),
   z.strictObject({ type: z.literal("observation"), content: z.json(), metadata })
 ])
 
