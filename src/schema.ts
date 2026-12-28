@@ -120,11 +120,13 @@ export type ModelRequest = {
 }
 
 export type ModelOutput =
+  | { type: "thought"; content: string }
+  | { type: "invalid"; error: string }
   | { type: "thoughtDelta"; text: string }
   | { type: "thoughtEnd" }
   | { type: "usage"; contextUsed: number | null; contextWindow: number | null }
   | { type: "call"; name: string; input: unknown }
-  | { type: "action"; action: Action } // already structured adapters
+  | { type: "action"; action: unknown } // validated by act
 
 export type ModelAdapter = (request: ModelRequest, signal: AbortSignal, context: ToolContext) => AsyncIterable<ModelOutput>
 export type ToolContext = {

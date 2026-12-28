@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { delimiter, join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { z } from "zod"
+import { responseFormat } from "./experiences.ts"
 import { assetImages, imageName } from "./assets.ts"
 import type { ModelOutput, ModelRequest, ModelAdapter } from "../src/schema.ts"
 
@@ -43,6 +44,7 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
     args.push("--disable", feature)
   }
   signal.throwIfAborted()
+  const format = "checkOnly" in request ? undefined : responseFormat(request.tools)
   const child = spawn(executable, args, { cwd, env: environment(), stdio: ["pipe", "pipe", "pipe"] })
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()))
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
@@ -59,8 +61,7 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
   child.stderr.resume()
   signal.addEventListener("abort", stop, { once: true })
   function send(message: object) { child.stdin.write(JSON.stringify(message) + "\n") }
-  let message: { id: string; text: string } | undefined
-  const calls = new Set<string>()
+  let answer: string | undefined
   let expectedReply = 1
   let threadId: string | undefined, turnId: string | undefined
   try {
@@ -82,13 +83,13 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
             // Isolated tools require both fields.
             baseInstructions: "", developerInstructions: "",
             model: name === "default" ? undefined : name,
-            dynamicTools: "checkOnly" in request ? [] : request.tools.map(tool => ({ type: "function", ...tool }))
+            dynamicTools: []
           } })
         } else if (id === 2) {
           if (result?.isolatedDynamicTools !== true || !result.thread?.id) {
             throw Error("codex did not confirm isolated dynamic tools")
           }
-          if ("checkOnly" in request) return
+          if ("checkOnly" in request || !format) return
           threadId = result.thread.id
           const text = JSON.stringify({ attention: request.attention })
           const input: object[] = [{ type: "text", text, text_elements: [] }]
@@ -96,7 +97,7 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
             input.push({ type: "text", text: "image from attention index " + index, text_elements: [] },
               { type: "image", url: "data:image/jpeg;base64," + jpeg.toString("base64") })
           }
-          send({ id: 3, method: "turn/start", params: { threadId, effort, input } })
+          send({ id: 3, method: "turn/start", params: { threadId, effort, input, outputSchema: format.outputSchema } })
         } else if (id === 3) {
           turnId = result?.turn?.id
           if (!turnId) throw Error("missing codex turn id")
@@ -104,8 +105,8 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
         continue
       }
       if (method === "error") throw Error(params.error?.message || "codex model error")
-      if (id !== undefined && method !== "item/tool/call") throw Error("unexpected codex request: " + method)
-      if (!["thread/tokenUsage/updated", "item/tool/call", "item/agentMessage/delta", "item/completed", "turn/completed"].includes(method)) continue
+      if (id !== undefined || method === "item/tool/call") throw Error("unexpected codex request: " + method)
+      if (!["thread/tokenUsage/updated", "item/completed", "turn/completed"].includes(method)) continue
       if (!turnId || params.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turnId) {
         throw Error("unexpected codex turn")
       }
@@ -113,38 +114,16 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
         const usage = params.tokenUsage
         yield { type: "usage", contextUsed: usage?.last?.totalTokens ?? null,
           contextWindow: usage?.modelContextWindow ?? null }
-      } else if (method === "item/agentMessage/delta") {
-        const { itemId, delta } = params
-        if (typeof itemId !== "string" || typeof delta !== "string") throw Error("invalid message delta")
-        message ??= { id: itemId, text: "" }
-        if (message.id !== itemId) throw Error("overlapping codex messages")
-        message.text += delta
-        if (delta) yield { type: "thoughtDelta", text: delta }
-      } else if (method === "item/tool/call") {
-        if (id == null || params.namespace != null || typeof params.callId !== "string" || !params.callId || calls.has(params.callId)) {
-          throw Error("invalid or duplicate model tool call")
-        }
-        calls.add(params.callId)
-        yield { type: "call", name: params.tool, input: params.arguments }
-        // Resuming the iterator confirms receipt only. Reactive results cancel the turn.
-        send({ id, result: { success: true, contentItems: [{ type: "inputText", text: "received" }] } })
       } else if (method === "item/completed") {
         const item = params.item
-        if (item.type === "agentMessage") {
-          if (typeof item.text !== "string") throw Error("invalid model text")
-          if (message && (message.id !== item.id || !item.text.startsWith(message.text))) {
-            throw Error("inconsistent codex message")
-          }
-          // Some servers send only the complete item, or a final unstreamed suffix.
-          const suffix = item.text.slice(message?.text.length ?? 0)
-          message = undefined
-          if (suffix) yield { type: "thoughtDelta", text: suffix }
-          yield { type: "thoughtEnd" }
-        } else if (item.type === "dynamicToolCall" && (item.status !== "completed" || item.success === false)) {
-          throw Error("model tool call failed")
-        }
+        if (item.type === "dynamicToolCall") throw Error("unexpected codex tool call")
+        if (item.type !== "agentMessage" || item.phase === "commentary") continue
+        if (answer !== undefined || typeof item.text !== "string") throw Error("expected one codex response")
+        answer = item.text
       } else {
         if (params.turn.status !== "completed") throw Error(params.turn.error?.message || "codex turn failed")
+        if (!format || answer === undefined) throw Error("missing codex response")
+        yield* format.decode(answer)
         return
       }
     }

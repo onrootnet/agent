@@ -22,7 +22,17 @@ attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named po
 
 an active agent with a model reacts on creation and on reactive observations. `updateModel` replaces the model or sets it to null. the runtime writes a `react` action when a reaction starts. the input ends immediately before this marker. `react` is reserved for the runtime.
 
-the adapter receives the selected model, resolved attention and function schemas. a visible message streams as `thoughtDelta` chunks followed by `thoughtEnd`. a draft becomes one durable thought on completion or interruption. `call` supplies a complete function name and input. the runtime validates and applies each action in order. `usage` supplies context usage and window size in tokens.
+the adapter receives the selected model, resolved attention and function schemas. codex requests one structured response with no native tools. the shared response format allows zero or more thoughts and actions in order. only the runtime supplies observations, metadata and reaction markers.
+
+```json
+{"experiences":[{"type":"thought","content":"the totals disagree."},{"type":"action","content":{"function":"look","args":{"target":"@me/stream[4]"},"reactToResult":true}}]}
+```
+
+on the wire every action specifies `reactToResult`. use null for absent `listen.experience` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads, edit content and subagent seeds) as json strings.
+
+the adapter waits for successful completion. unreadable json or an invalid envelope fails the reaction without applying any items. otherwise the decoder yields one `thought` or `action` at a time. a malformed item produces a reactive failure observation and stops the list. previous entries and effects remain. the runtime checks each action against current state and permissions as usual. an interruption discards the remaining items. an asynchronous result may arrive after later items have run.
+
+`usage` supplies context usage and window size in tokens. adapters can also stream `thoughtDelta` chunks followed by `thoughtEnd` or supply a native `call` with a function name and input. a streamed draft becomes one durable thought on completion or interruption.
 
 a new reactive observation interrupts the current reaction. the next call waits for provider teardown. an action with `reactToResult: false` receives its result passively. a provider failure also rests. every finished reaction has one passive observation linked to its action by `metadata.source`. it contains `contextUsed`, `contextWindow` and `durationMs`, with null for unreported token metrics. an interruption adds `interrupted: true`. a failure adds `error` and `metadata.failed`.
 

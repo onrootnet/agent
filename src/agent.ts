@@ -203,9 +203,10 @@ export class AgentProcess {
     }
     if (output.type === "thoughtEnd") return this.finishThought(false)
     if (this.partial) throw Error("action before thoughtEnd")
+    if (output.type === "thought") return this.thought(output.content)
     if (output.type === "action") return this.act(output.action)
-    const call = decodeCall(output.name, output.input)
-    if (call.error) {
+    const call = output.type === "invalid" ? output : decodeCall(output.name, output.input)
+    if (call.error !== undefined) {
       this.experience({ type: "observation", content: { error: call.error },
         metadata: { timestamp: now(), failed: true } })
     } else this.act(call.action)
