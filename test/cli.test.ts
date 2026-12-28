@@ -7,7 +7,8 @@ import { tmpdir } from "node:os"
 import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import { createInterface } from "node:readline"
-import { creation } from "../src/index.ts"
+import { AgentRuntime, creation } from "../src/index.ts"
+import { serve } from "../src/host.ts"
 
 const cli = process.env.ROOTNET_CLI ?? fileURLToPath(new URL("../src/cli.ts", import.meta.url))
 function command(cwd: string, ...args: string[]) {
@@ -101,4 +102,31 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
     assert.equal(lines.length, 4)
     assert.equal(JSON.parse(lines[2]!).content, "hello")
   }
+})
+
+test("browser reads check current grants without recording actions or results", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "rootnet-read-"))
+  const root = join(cwd, "@root")
+  const setup = new AgentRuntime()
+  setup.create(join(root, "@me"), [creation({ id: "me", type: "natural", model: null })])
+  setup.create(join(root, "@other"), [creation({ id: "other", type: "artificial", model: null })])
+  await setup.stop()
+  const host = await serve(root, 0, {})
+  t.after(async () => { await host.close(); rmSync(cwd, { recursive: true, force: true }) })
+  const { origin, hash } = new URL(host.url)
+  const headers = { authorization: "Bearer " + hash.slice(1) }
+  const read = (target: string) => fetch(origin + "/api/read?" + new URLSearchParams({ target }), { headers })
+  const me = host.agents.find(a => a.address === "@me")!
+  const other = host.agents.find(a => a.address === "@other")!
+  const target = "@other/stream[0]"
+  const index = other.act({ function: "grant", args: { to: me.address, permission: "look", target } })
+  assert.deepEqual(await (await read(target)).json(), other.resolve([0]))
+  for (const denied of ["@other/stream[0-1]", "@other/stream[-2:]", "@other/attention"]) {
+    assert.deepEqual(await (await read(denied)).json(), { error: "permission denied" })
+  }
+  other.act({ function: "revoke", args: { index } })
+  assert.deepEqual(await (await read(target)).json(), { error: "permission denied" })
+  assert.equal((await read("@me/tools")).status, 400)
+  assert.equal(me.stream.length, 1)
+  assert.equal(other.stream.length, 3)
 })

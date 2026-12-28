@@ -105,6 +105,20 @@ export async function serve(directory: string, port: number, adapters: Adapters)
         preview?.()
         return
       }
+      // Browser reads (/read, /resolve, /stream) don’t issue look actions. A fetch
+      // can include rows the viewer never sees. Recording each page or retry would
+      // also append an action and result just for scrolling through old history.
+      // Reads of other agents still require the same permissions as look.
+      if (req.method === "GET" && url.pathname === "/api/read") {
+        const targets = url.searchParams.getAll("target")
+        const target = targets[0] ?? ""
+        if (targets.length !== 1 || !/^(?:attention|stream\[(?:\d+(?:-\d+)?|-[1-9]\d*:)\])$/.test(split(target).resource)) {
+          throw Error("expected a stream range or attention")
+        }
+        const address = runtime.lookup(agent, target)
+        if (!address) throw Error("unknown target")
+        return json(200, runtime.inspect(agent, address, { readers: [], path: [], budget: { bytes: 64 * 1024 * 1024 } }))
+      }
       if (req.method === "GET" && url.pathname === "/api/resolve") {
         const values = url.searchParams.getAll("index")
         const index = Number(values[0])

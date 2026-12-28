@@ -288,7 +288,7 @@ export class AgentRuntime {
   // Freeze a lookup against the stream before the look action itself is appended.
   // Dynamic selectors require authority over the stream. An exact grant on a
   // permanent index only authorizes that absolute address.
-  private lookup(actor: Agent, target: string) {
+  lookup(actor: Agent, target: string) {
     if (target === timeAddress) return target
     const owner = this.authorize(actor.address, "look", target)
     const { resource } = split(target)
