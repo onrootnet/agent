@@ -38,7 +38,7 @@ the adapter waits for successful completion. unreadable json or an invalid envel
 
 reactive observations other than event deliveries interrupt the current reaction. the next call waits for provider teardown. results of actions with `reactToResult: false` and provider failures do not trigger reactions. every finished reaction has one passive observation linked to its action by `metadata.source`. it contains `contextUsed`, `contextWindow` and `durationMs`, with null for unreported token metrics. an interruption adds `interrupted: true`. a failure adds `error` and `metadata.failed`.
 
-`grant` authorizes a specific agent to look, listen, message or call. grants match the permission and exact target, except that a `look` grant on an agent’s `/stream` covers every `look` on that agent. ancestors have implicit look and listen access to descendants. descendants do not inherit access automatically.
+`grant` authorizes a specific agent to look, listen, message or call. grants match the permission and exact target, except that a `look` grant on an agent’s `/stream` covers every `look` on that agent. ancestors have implicit look, listen and message access to descendants. revocation cannot remove implicit access. descendants do not inherit access automatically.
 
 an agent can grant access to its own resources or delegate its access to descendants. each grantor must have access to the full scope it grants, both when granting (including in seeds) and at each use. `revoke` takes the original grant index. revoking any link immediately cuts off that path without deleting downstream grants or affecting independent paths. restoring access makes those grants effective again.
 

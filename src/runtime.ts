@@ -137,7 +137,7 @@ export class AgentRuntime {
   }
 
   private allowed(actor: string, owner: Agent, permission: Grant["permission"], target: string) {
-    const implicit = (address: string) => (permission === "look" || permission === "listen") &&
+    const implicit = (address: string) => (permission === "look" || permission === "listen" || permission === "message") &&
       owner.address.startsWith(address + "/@")
     if (actor === owner.address || implicit(actor)) return true
 

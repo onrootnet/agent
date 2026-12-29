@@ -132,7 +132,19 @@ test("multi-hop references track live scope, revocation and restoration across r
   assert.deepEqual(resolved(leaf), root.resolve([0]))
 })
 
-test("implicit look and listen can be delegated across descendant branches, not message or call", async t => {
+test("ancestors can message descendants without grants, even after revocation", t => {
+  const { owner, b, c } = fixture(t)
+  for (const from of [b, owner]) {
+    const send = () => from.act({ function: "message", args: { to: c.address, message: "hello" } })
+    const first = send()
+    assert.equal(last(c).metadata.source, `${from.address}/stream[${first}]`)
+    revoke(c, grant(c, from, "message", c.address))
+    const again = send()
+    assert.equal(last(c).metadata.source, `${from.address}/stream[${again}]`)
+  }
+})
+
+test("implicit look, listen and message can be delegated across descendant branches, not call", async t => {
   const { owner, a, b, c, child, rt } = fixture(t)
   const other = child(a, "other")
   const event = other.address + "/events/ready", target = other.address + "/tools/check"
@@ -144,15 +156,20 @@ test("implicit look and listen can be delegated across descendant branches, not 
   other.act({ function: "emit", args: { event: "ready", payload: 42 } })
   await rt.idle()
   assert.equal(last(b).content, 42)
-  for (const [permission, resource] of [["call", target], ["message", other.address]] as const) {
-    const i = a.act({ function: "grant", args: { to: c.address, permission, target: resource } })
-    assert.equal(a.stream.read(i).metadata.rejected, true)
-    grant(other, owner, permission, resource)
-    grant(owner, a, permission, resource)
-    grant(a, c, permission, resource)
-  }
-  c.act({ function: "message", args: { to: other.address, message: "ok" } })
+  const message = { function: "message", args: { to: other.address, message: "ok" } }
+  c.act(message)
+  assert.deepEqual(last(c).content, { error: "permission denied" })
+  const access = grant(a, c, "message", other.address)
+  c.act(message)
   assert.equal(last(other).content, "ok")
+  revoke(a, access)
+  c.act(message)
+  assert.deepEqual(last(c).content, { error: "permission denied" })
+  const i = a.act({ function: "grant", args: { to: c.address, permission: "call", target } })
+  assert.equal(a.stream.read(i).metadata.rejected, true)
+  grant(other, owner, "call", target)
+  grant(owner, a, "call", target)
+  grant(a, c, "call", target)
   c.act({ function: "call", args: { tool: target, input: 1 } })
   await rt.idle()
   assert.deepEqual(last(c).content, { input: 1, caller: c.address })

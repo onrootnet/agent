@@ -26,7 +26,6 @@ function fixture(t: TestContext) {
     return rt.get("@me/@" + id)
   }
   const a = child("a"), b = child("b"), c = child("c")
-  allow(me, a)
   allow(a, b)
   const grant = allow(b, c)
   return { dir, rt, me, a, b, c, grant }
@@ -173,7 +172,6 @@ test("seed redirects validate before creation and replay without rechecking gran
   const grant = a.act({ function: "grant", args: { permission: "message", to: address, target: a.address } })
   seed(row(a.address), { ...row(null), metadata: { ...metadata, rejected: true } })
   const child = rt.get(address)
-  allow(me, child)
   send(me, child)
   const delivered = last(a)
   assert.deepEqual(delivered.metadata.via, [address])
