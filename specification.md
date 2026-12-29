@@ -44,9 +44,9 @@ an agent can grant access to its own resources or delegate its access to descend
 
 `redirectMessages({to, except})` replaces the agent’s message redirect. `to` is an agent address or null to clear. `except` defaults to `[]`. `look` at `/messageRedirect` returns `{to, except}` or null. historical `redirect` actions have no effect.
 
-`message` starts at the intended recipient and follows each redirect unless its `except` lists the original sender. the sender needs message permission to the intended recipient and each redirecting agent needs it to the next. cycles, missing permission or inactive destinations reject the action. setting a redirect checks the entire chain ignoring exceptions. delivery checks the actual route again, with no fallback.
+`message` requires an active intended recipient and the sender’s permission to message it. each redirect requires an active destination and the redirecting agent’s permission to message it. setting a redirect checks the entire chain for these requirements and cycles, ignoring exceptions. delivery follows redirects until an `except` lists the original sender or no redirect remains. if a hop fails these checks, delivery goes directly to the intended recipient without changing the redirects. a delivery error is not retried.
 
-only the final recipient gets the message observation. `metadata.source` points to the original action and `metadata.to` names the intended recipient. `metadata.via` lists redirecting addresses in order and is omitted for direct delivery. the sender gets one `delivered` result.
+only the final recipient gets the message observation. `metadata.source` points to the original action and `metadata.to` names the intended recipient. redirected deliveries include `metadata.via` listing redirecting addresses in order. only fallback deliveries include `metadata.redirectFailed: true`, with no `via`. the sender gets one `delivered` result on success.
 
 `createTool` registers an id, description, endpoint and input and output schemas. `updateTool` and `deleteTool` take the current definition index. `call` addresses a tool at `@owner/tools/name`. the cli maps a `rootnet:name` endpoint to a local unix socket. the service checks the caller and target and validates the input. service startup is independent of agent creation and replay. the caller receives the result.
 

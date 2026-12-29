@@ -16,6 +16,22 @@ function redirect(agent: AgentProcess, to: AgentProcess | null, except?: string[
 function send(from: AgentProcess, to: AgentProcess) {
   return from.act({ function: "message", args: { to: to.address, message: "hello" } })
 }
+function fallback(sender: AgentProcess, original: AgentProcess, ...hops: AgentProcess[]) {
+  const length = original.stream.length
+  const lengths = hops.map(agent => agent.stream.length)
+  const redirects = [original, ...hops].map(agent => agent.messageRedirect)
+  const index = send(sender, original)
+  const source = `${sender.address}/stream[${index}]`
+  assert.equal(sender.stream.length, index + 2)
+  assert.equal(last(sender).content, "delivered")
+  assert.equal(last(sender).metadata.source, source)
+  assert.equal(original.stream.length, length + 1)
+  assert.partialDeepStrictEqual(last(original), { type: "observation", content: "hello",
+    metadata: { function: "message", source, to: original.address, redirectFailed: true } })
+  assert.equal("via" in last(original).metadata, false)
+  assert.deepEqual(hops.map(agent => agent.stream.length), lengths)
+  assert.deepEqual([original, ...hops].map(agent => agent.messageRedirect), redirects)
+}
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "rootnet-messages-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -46,6 +62,7 @@ test("only the final recipient gets the message, with the original source and or
   assert.equal(c.stream.length, lengths[2]! + 1)
   assert.partialDeepStrictEqual(last(c), { type: "observation", content: "hello",
     metadata: { function: "message", source, to: a.address, via: [a.address, b.address] } })
+  assert.equal("redirectFailed" in last(c).metadata, false)
 
   redirect(b, c, [me.address])
   send(me, a)
@@ -54,6 +71,7 @@ test("only the final recipient gets the message, with the original source and or
   send(me, a)
   assert.equal(last(a).content, "hello")
   assert.equal("via" in last(a).metadata, false)
+  assert.equal("redirectFailed" in last(a).metadata, false)
 })
 
 test("the original sender can be the final recipient without a cycle", t => {
@@ -84,6 +102,7 @@ test("redirects replace or clear the whole configuration and require look access
   send(me, a)
   assert.equal(last(a).content, "hello")
   assert.equal("via" in last(a).metadata, false)
+  assert.equal("redirectFailed" in last(a).metadata, false)
   const replay = new AgentRuntime()
   assert.equal(replay.inspect(replay.open(dir), target), null)
 })
@@ -104,21 +123,28 @@ test("configuration rejects cycles even with exceptions; delivery also detects r
   appendFileSync(join(c.stream.directory, "stream", "lines.jsonl"), JSON.stringify(row) + "\n")
   const next = new AgentRuntime()
   const sender = next.open(dir)
-  send(sender, next.get(a.address))
-  assert.deepEqual(last(sender).content, { error: "message redirect cycle" })
-  assert.equal(next.get(a.address).stream.length, a.stream.length)
+  fallback(sender, next.get(a.address), next.get(b.address), next.get(c.address))
 })
 
-test("every hop requires current message permission and an active destination, with no fallback", t => {
+test("a revoked single hop falls back once and recovers without reconfiguration", t => {
+  const { dir, me, b, c, grant } = fixture(t)
+  redirect(b, c)
+  c.act({ function: "revoke", args: { index: grant } })
+  fallback(me, b, c)
+  const next = new AgentRuntime()
+  const sender = next.open(dir), original = next.get(b.address), destination = next.get(c.address)
+  assert.deepEqual(last(original), last(b))
+  allow(original, destination)
+  send(sender, original)
+  assert.deepEqual(last(destination).metadata.via, [b.address])
+})
+
+test("broken hops fall back to the original recipient but still reject configuration", t => {
   const { me, a, b, c, grant } = fixture(t)
   redirect(a, b)
   redirect(b, c, [a.address])
   function blocked(error: string) {
-    const lengths = [a, b, c].map(agent => agent.stream.length)
-    const index = send(me, a)
-    assert.equal(me.stream.read(index).metadata.rejected, true)
-    assert.deepEqual(last(me).content, { error })
-    assert.deepEqual([a, b, c].map(agent => agent.stream.length), lengths)
+    fallback(me, a, b, c)
     const update = redirect(a, b, [me.address])
     assert.equal(a.stream.read(update).metadata.rejected, true)
     assert.deepEqual(last(a).content, { error })
@@ -134,14 +160,58 @@ test("every hop requires current message permission and an active destination, w
   }
   send(me, a)
   assert.equal(last(c).content, "hello")
-  const length = c.stream.length
-  send(b, a)
-  assert.deepEqual(last(b).content, { error: "permission denied" })
-  assert.equal(c.stream.length, length)
+})
+
+test("an unauthorized sender or retired intended recipient rejects delivery before redirects", t => {
+  const { me, a, b, c } = fixture(t)
+  redirect(a, b)
+  function rejected(sender: AgentProcess, error: string) {
+    const lengths = [a, b].map(agent => agent.stream.length)
+    const index = send(sender, a)
+    assert.equal(sender.stream.read(index).metadata.rejected, true)
+    assert.deepEqual(last(sender).content, { error })
+    assert.deepEqual([a, b].map(agent => agent.stream.length), lengths)
+  }
+  rejected(c, "permission denied")
   me.act({ function: "retireSubagent", args: { target: a.address } })
-  send(me, a)
-  assert.deepEqual(last(me).content, { error: "recipient is retired" })
-  assert.equal(c.stream.length, length)
+  rejected(me, "recipient is retired")
+})
+
+test("a missing replayed hop falls back, but an unknown original is rejected", t => {
+  const { dir, a } = fixture(t)
+  const row = { type: "action", content: { function: "redirectMessages", args: { to: "@missing" } },
+    metadata: { timestamp: new Date().toISOString() } }
+  appendFileSync(join(a.stream.directory, "stream", "lines.jsonl"), JSON.stringify(row) + "\n")
+  const next = new AgentRuntime()
+  const sender = next.open(dir)
+  fallback(sender, next.get(a.address))
+  const index = sender.act({ function: "message", args: { to: "@missing", message: "hello" } })
+  assert.equal(sender.stream.read(index).metadata.rejected, true)
+  assert.deepEqual(last(sender).content, { error: "unknown agent @missing" })
+})
+
+test("unexpected errors reading a redirect hop do not trigger fallback", t => {
+  const { me, a, b } = fixture(t)
+  redirect(a, b)
+  const length = a.stream.length
+  t.mock.method(b.stream, "read", () => { throw Error("read failed") })
+  const index = send(me, a)
+  assert.equal(me.stream.read(index).metadata.rejected, true)
+  assert.deepEqual(last(me).content, { error: "read failed" })
+  assert.equal(a.stream.length, length)
+})
+
+test("a failed delivery write is not retried or redirected back", t => {
+  const { me, a, b } = fixture(t)
+  redirect(a, b)
+  const length = a.stream.length
+  const write = t.mock.method(b.stream, "append", () => { throw Error("write failed") })
+  const index = send(me, a)
+  assert.equal(me.stream.read(index).metadata.rejected, undefined)
+  assert.deepEqual(last(me).content, { error: "write failed" })
+  assert.equal(last(me).metadata.failed, true)
+  assert.equal(write.mock.callCount(), 1)
+  assert.equal(a.stream.length, length)
 })
 
 test("exceptions stop delivery before a broken link without exempting it from configuration checks", t => {
@@ -186,8 +256,7 @@ test("seed redirects validate before creation and replay without rechecking gran
   const recipient = next.get(a.address)
   assert.equal(recipient.stream.length, a.stream.length)
   assert.deepEqual(recipient.stream.read(a.stream.length - 2), delivered)
-  send(sender, restored)
-  assert.deepEqual(last(sender).content, { error: "permission denied" })
+  fallback(sender, restored, recipient)
   allow(restored, recipient)
   send(sender, restored)
   assert.deepEqual(last(recipient).metadata.via, [address])

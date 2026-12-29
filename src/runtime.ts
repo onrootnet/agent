@@ -182,14 +182,22 @@ export class AgentRuntime {
   private messageRoute(from: string, to: string, sender?: string) {
     const via = new Set<string>()
     if (sender === undefined) via.add(from)
+    let original: Agent | undefined
+    function failed(reason: string) {
+      if (!original) throw Error(reason)
+      return { recipient: original, metadata: { redirectFailed: true as const } }
+    }
     while (true) {
-      if (via.has(to)) throw Error("message redirect cycle")
-      const recipient = this.authorize(from, "message", to)
-      if (!recipient.active) throw Error("recipient is retired")
+      if (via.has(to)) return failed("message redirect cycle")
+      const recipient = this.agents.get(to)
+      if (!recipient) return failed("unknown agent " + to)
+      if (!this.allowed(from, recipient, "message", to)) return failed("permission denied")
+      if (!recipient.active) return failed("recipient is retired")
       const redirect = recipient.messageRedirect
       if (!redirect || (sender !== undefined && redirect.except.includes(sender))) {
-        return { recipient, via: [...via] }
+        return { recipient, metadata: via.size ? { via: [...via] } : {} }
       }
+      if (sender !== undefined) original ??= recipient
       via.add(to)
       from = to
       to = redirect.to
@@ -405,10 +413,10 @@ export class AgentRuntime {
         break
       case "message": {
         if (split(a.args.to).resource) throw Error("expected an agent address")
-        const { recipient, via } = this.messageRoute(address, a.args.to, address)
+        const { recipient, metadata } = this.messageRoute(address, a.args.to, address)
         return () => {
           recipient.experience({ type: "observation", content: a.args.message,
-            metadata: { timestamp: now(), function: "message", source, to: a.args.to, ...(via.length && { via }) } })
+            metadata: { timestamp: now(), function: "message", source, to: a.args.to, ...metadata } })
           result("delivered")
         }
       }

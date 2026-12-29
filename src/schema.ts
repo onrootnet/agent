@@ -74,6 +74,7 @@ const metadata = z.strictObject({
   source: address.optional(),
   to: address.optional(),
   via: z.array(agentAddress).optional(),
+  redirectFailed: z.literal(true).optional(),
   interrupted: z.literal(true).optional(),
   rejected: z.literal(true).optional(),
   failed: z.literal(true).optional(),
