@@ -148,6 +148,25 @@ test("ordered calls support arrays, objects and nested rootnet tool inputs", asy
   assert.deepEqual(demo.stream.read(6).content,{test:[1,false,null]})
 })
 
+test("redirectMessages decodes an exception list and a null destination to clear", async t => {
+  const { directory } = fixture(t, `
+    if (JSON.parse(input).attention.length === 1) {
+      reply(action("redirectMessages",{to:"@me",except:["@other"]}),
+        action("look",{target:"@demo/messageRedirect"},false),
+        action("redirectMessages",{to:null,except:[]}))
+    } else reply()
+    finish()
+  `)
+  const runtime = new AgentRuntime({ providers })
+  t.after(() => runtime.stop())
+  const me = runtime.create(join(directory, "me"), [creation({ type: "natural", id: "me", model: null })])
+  me.act({ function: "grant", args: { permission: "message", to: "@demo", target: "@me" } })
+  const demo = runtime.create(directory, [agent()])
+  await runtime.idle()
+  assert.deepEqual(demo.stream.read(4).content, { to: "@me", except: ["@other"] })
+  assert.equal(demo.messageRedirect, null)
+})
+
 test("listen decodes a nullable revisit index and an explicit interrupt flag", async t => {
   const { directory } = fixture(t, `
     if (JSON.parse(input).attention.length === 1) {

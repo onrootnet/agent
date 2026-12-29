@@ -45,6 +45,12 @@ export class AgentProcess {
 
   get tools() { return this.metadata.tools.map(index => ({ index, ...toolAt(this.stream.read(index)) })) }
   get grants() { return this.metadata.authority.map(index => ({ index, ...this.stream.action(index, "grant").args })) }
+  get messageRedirect() {
+    const index = this.metadata.messageRedirect
+    if (index === null) return null
+    const { to, except = [] } = this.stream.action(index, "redirectMessages").args
+    return to === null ? null : { to, except }
+  }
   get subscriptions() {
     return this.metadata.subscriptions.map(index => ({ index, ...this.stream.action(index, "listen").args }))
   }

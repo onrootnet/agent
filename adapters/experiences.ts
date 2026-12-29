@@ -25,6 +25,7 @@ const args = {
   revoke: byIndex,
   look: target,
   message: z.strictObject({ to: text, message: text }),
+  redirectMessages: z.strictObject({ to: text.nullable(), except: z.array(text) }),
   emit: z.strictObject({ event: text, payload: json }),
   listen: z.strictObject({ event: text, revisitExperienceAt: index.nullable(), interrupt: z.boolean() })
     .transform(({ revisitExperienceAt, ...rest }) => revisitExperienceAt === null ? rest : { ...rest, revisitExperienceAt }),

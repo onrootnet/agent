@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 const id = z.string().regex(/^[\p{L}\p{N}_-]+$/u)
+const agentAddress = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*$/u)
 const address = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*(?:\/[\p{L}\p{N}_/-]+(?:\[\d+(?:-\d+)?\])?)?$/u)
 const pointer = z.string().regex(/^[\p{L}_][\p{L}\p{N}_-]*$/u)
 const streamLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[(?:[\p{L}_][\p{L}\p{N}_-]*|-[1-9]\d*:?)\]$/u)
@@ -36,9 +37,11 @@ export const actionSchema = z.discriminatedUnion("function", [
   action("updatePointer", z.strictObject({ name: pointer, selection: selection.nullable() }))
     .describe("Name an ordered selection of indices, inclusive ranges and other pointers. Use null to delete an unused name."),
   action("look", z.strictObject({ target: z.union([address, streamLookup, assetLookup]), reactToResult }))
-    .describe("Read an agent or its /stream, /attention, /pointers/name, /authority, /tools, /subagents or /subscriptions. Stream selectors include [2-5], [-1], [-10:], [name] and [42]/asset. References resolve with current access."),
+    .describe("Read an agent or its /stream, /attention, /pointers/name, /authority, /tools, /subagents, /subscriptions or /messageRedirect. Stream selectors include [2-5], [-1], [-10:], [name] and [42]/asset. References resolve with current access."),
   action("message", z.strictObject({ to: address, message: z.string(), reactToResult }))
-    .describe("Deliver a message directly to the addressed agent."),
+    .describe("Send a message to an agent, following its message redirects."),
+  action("redirectMessages", z.strictObject({ to: agentAddress.nullable(), except: z.array(agentAddress).optional() }))
+    .describe("Redirect incoming messages except those from the listed original senders. Use [] for no exceptions and null as the destination to clear."),
   action("emit", z.strictObject({ event: id, payload: z.json() })),
   action("listen", subscription)
     .describe("Listen at an agent's /events/name, /events/function/start or /events/function/end. One-shot timers use @time/events/<unix seconds>. Delivery schedules a reaction. Use interrupt: true only to interrupt an ongoing reaction. revisitExperienceAt selects a local index."),
@@ -70,6 +73,7 @@ const metadata = z.strictObject({
   function: z.string().optional(),
   source: address.optional(),
   to: address.optional(),
+  via: z.array(agentAddress).optional(),
   interrupted: z.literal(true).optional(),
   rejected: z.literal(true).optional(),
   failed: z.literal(true).optional(),

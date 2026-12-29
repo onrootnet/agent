@@ -6,6 +6,7 @@ import { timePrefix, timeAddress, timeOf } from "./time.ts"
 function emptyMetadata() {
   return {
     model: 0, attention: null as number | null, active: true,
+    messageRedirect: null as number | null,
     authority: [] as number[], subscriptions: [] as number[],
     tools: [] as number[], subagents: [] as string[], pointers: Object.create(null) as Record<string, number>
   }
@@ -38,6 +39,7 @@ function updateMetadata(m: AgentMetadata, entry: Experience, index: number) {
     case "updateModel": m.model = index; break
     case "grant": m.authority.push(index); break
     case "revoke": m.authority = m.authority.filter(i => i !== a.args.index); break
+    case "redirectMessages": m.messageRedirect = a.args.to === null ? null : index; break
     case "listen": m.subscriptions.push(index); break
     case "unlisten": m.subscriptions = m.subscriptions.filter(i => i !== a.args.index); break
     case "createTool": m.tools.push(index); break

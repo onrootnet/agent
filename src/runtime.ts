@@ -70,9 +70,9 @@ export class AgentRuntime {
     if (this.agents.has(seed.address)) throw Error("agent already exists")
     const { type } = seed.first.content
     for (const row of seed.entries) {
-      if (row.type === "action" && row.content.function === "grant" && !row.metadata.rejected && !row.metadata.failed) {
-        this.checkGrant(seed.address, row.content.args)
-      }
+      if (row.type !== "action" || row.metadata.rejected || row.metadata.failed) continue
+      if (row.content.function === "grant") this.checkGrant(seed.address, row.content.args)
+      if (row.content.function === "redirectMessages") this.checkRedirect(seed.address, row.content.args.to)
     }
     for (const { event } of seed.subscriptions) {
       if (event.startsWith(timePrefix)) continue
@@ -174,6 +174,28 @@ export class AgentRuntime {
     return owner
   }
 
+  private checkRedirect(address: string, to: string | null) {
+    if (to !== null) this.messageRoute(address, to)
+  }
+
+  // With no sender, validate the entire proposed chain starting at the redirecting agent.
+  private messageRoute(from: string, to: string, sender?: string) {
+    const via = new Set<string>()
+    if (sender === undefined) via.add(from)
+    while (true) {
+      if (via.has(to)) throw Error("message redirect cycle")
+      const recipient = this.authorize(from, "message", to)
+      if (!recipient.active) throw Error("recipient is retired")
+      const redirect = recipient.messageRedirect
+      if (!redirect || (sender !== undefined && redirect.except.includes(sender))) {
+        return { recipient, via: [...via] }
+      }
+      via.add(to)
+      from = to
+      to = redirect.to
+    }
+  }
+
   private toolFor(actor: string, target: string) {
     const owner = this.authorize(actor, "call", target)
     if (!owner.active) throw Error("tool owner is retired")
@@ -260,6 +282,7 @@ export class AgentRuntime {
       case "tools": return agent.tools
       case "authority": return agent.grants
       case "subscriptions": return agent.subscriptions
+      case "messageRedirect": return agent.messageRedirect
       case "subagents": return subagents()
       default: throw Error("unknown resource")
     }
@@ -377,13 +400,15 @@ export class AgentRuntime {
         break
       case "emit":
         return () => this.publish(actor, a.args.event, a.args.payload)
+      case "redirectMessages":
+        this.checkRedirect(address, a.args.to)
+        break
       case "message": {
         if (split(a.args.to).resource) throw Error("expected an agent address")
-        const recipient = this.authorize(address, "message", a.args.to)
-        if (!recipient.active) throw Error("recipient is retired")
+        const { recipient, via } = this.messageRoute(address, a.args.to, address)
         return () => {
           recipient.experience({ type: "observation", content: a.args.message,
-            metadata: { timestamp: now(), function: "message", source, to: a.args.to } })
+            metadata: { timestamp: now(), function: "message", source, to: a.args.to, ...(via.length && { via }) } })
           result("delivered")
         }
       }

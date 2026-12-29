@@ -30,7 +30,7 @@ the adapter receives the selected model, resolved attention and function schemas
 {"experiences":[{"type":"thought","content":"the totals disagree."},{"type":"action","content":{"function":"look","args":{"target":"@me/stream[4]"},"reactToResult":true}}]}
 ```
 
-on the wire every action specifies `reactToResult` and every `listen` specifies `interrupt`. use null for absent `revisitExperienceAt` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads and subagent seeds) as json strings.
+on the wire every action specifies `reactToResult`, `listen` requires `interrupt` and `redirectMessages` requires `except`. use null for absent `revisitExperienceAt` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads and subagent seeds) as json strings.
 
 the adapter waits for successful completion. unreadable json or an invalid envelope fails the reaction without applying any items. otherwise the decoder yields one `thought` or `action` at a time. a malformed item produces a reactive failure observation and stops the list. previous entries and effects remain. the runtime checks each action against current state and permissions as usual. an interruption discards the remaining items. an asynchronous result may arrive after later items have run.
 
@@ -42,7 +42,11 @@ reactive observations other than event deliveries interrupt the current reaction
 
 an agent can grant access to its own resources or delegate its access to descendants. each grantor must have access to the full scope it grants, both when granting (including in seeds) and at each use. `revoke` takes the original grant index. revoking any link immediately cuts off that path without deleting downstream grants or affecting independent paths. restoring access makes those grants effective again.
 
-`message` delivers directly to an authorized active recipient. an inbox can be addressed like any other agent.
+`redirectMessages({to, except})` replaces the agent’s message redirect. `to` is an agent address or null to clear. `except` defaults to `[]`. `look` at `/messageRedirect` returns `{to, except}` or null. historical `redirect` actions have no effect.
+
+`message` starts at the intended recipient and follows each redirect unless its `except` lists the original sender. the sender needs message permission to the intended recipient and each redirecting agent needs it to the next. cycles, missing permission or inactive destinations reject the action. setting a redirect checks the entire chain ignoring exceptions. delivery checks the actual route again, with no fallback.
+
+only the final recipient gets the message observation. `metadata.source` points to the original action and `metadata.to` names the intended recipient. `metadata.via` lists redirecting addresses in order and is omitted for direct delivery. the sender gets one `delivered` result.
 
 `createTool` registers an id, description, endpoint and input and output schemas. `updateTool` and `deleteTool` take the current definition index. `call` addresses a tool at `@owner/tools/name`. the cli maps a `rootnet:name` endpoint to a local unix socket. the service checks the caller and target and validates the input. service startup is independent of agent creation and replay. the caller receives the result.
 
