@@ -38,9 +38,9 @@ the adapter waits for successful completion. unreadable json or an invalid envel
 
 a new reactive observation interrupts the current reaction. the next call waits for provider teardown. an action with `reactToResult: false` receives its result passively. a provider failure also rests. every finished reaction has one passive observation linked to its action by `metadata.source`. it contains `contextUsed`, `contextWindow` and `durationMs`, with null for unreported token metrics. an interruption adds `interrupted: true`. a failure adds `error` and `metadata.failed`.
 
-`grant` authorizes a specific agent to look, listen, message or call. an agent can grant access to resources it owns. it can also grant its descendants any access it currently has. that access remains effective only while the grantor has it. ancestors have implicit look and listen access to descendants. descendants do not inherit access automatically.
+`grant` authorizes a specific agent to look, listen, message or call. grants match the permission and exact target, except that a `look` grant on an agent’s `/stream` covers every `look` on that agent. ancestors have implicit look and listen access to descendants. descendants do not inherit access automatically.
 
-grants match the permission and exact target. a look grant on `/stream` also covers its selectors. the runtime checks access when granting (including in seeds) and at each use through every delegation. each grantor must still have access to the target it granted: access to one index cannot sustain a grant on the whole stream. `revoke` takes the original grant index. revoking any link immediately cuts off that path without deleting downstream grants or affecting independent paths. restoring access makes those grants effective again.
+an agent can grant access to its own resources or delegate its access to descendants. each grantor must have access to the full scope it grants, both when granting (including in seeds) and at each use. `revoke` takes the original grant index. revoking any link immediately cuts off that path without deleting downstream grants or affecting independent paths. restoring access makes those grants effective again.
 
 `message` delivers directly to an authorized active recipient. an inbox can be addressed like any other agent.
 

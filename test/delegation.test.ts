@@ -46,6 +46,64 @@ test("delegation requires current access, an explicit grant and a strict descend
   assert.throws(() => rt.lookup(c, "@me/stream[-1]"), /permission denied/)
 })
 
+test("whole-stream look covers every look on the owner, not other agents or permissions", t => {
+  const { rt, owner, a, child } = fixture(t)
+  const other = child(owner, "other")
+  owner.act({ function: "updatePointer", args: { name: "start", selection: [0] } })
+  owner.act({ function: "createTool", args: { id: "check", endpoint: "local", description: "check", input: {}, output: {} } })
+  grant(owner, a, "look", "@me/stream")
+  for (const suffix of ["", "/stream", "/stream[0]", "/attention", "/pointers/start", "/authority", "/tools",
+    "/tools/check", "/subagents", "/subscriptions"]) {
+    const target = owner.address + suffix
+    assert.deepEqual(rt.inspect(a, target), rt.inspect(owner, target), target)
+  }
+  for (const target of [other.address, other.address + "/stream", other.address + "/subscriptions"]) {
+    assert.throws(() => rt.inspect(a, target), /permission denied/)
+  }
+  for (const index of [
+    a.act({ function: "listen", args: { event: "@me/events/ready" } }),
+    a.act({ function: "message", args: { to: "@me", message: "hello" } }),
+    a.act({ function: "call", args: { tool: "@me/tools/check", input: {} } })
+  ]) assert.equal(a.stream.read(index).metadata.rejected, true)
+})
+
+test("delegated whole-stream look and exact grants retain distinct scopes across revocation", t => {
+  const { rt, owner, a, b, c } = fixture(t)
+  const stream = "@me/stream", target = "@me/subscriptions"
+  const upstream = grant(owner, a, "look", stream)
+  grant(a, b, "look", stream)
+  grant(b, c, "look", target)
+  assert.deepEqual(rt.inspect(b, "@me"), rt.inspect(owner, "@me"))
+  assert.deepEqual(rt.inspect(c, target), owner.subscriptions)
+  assert.throws(() => rt.inspect(c, "@me"), /permission denied/)
+  assert.throws(() => rt.inspect(c, stream), /permission denied/)
+  grant(owner, a, "look", target)
+  revoke(owner, upstream)
+  assert.deepEqual(rt.inspect(a, target), owner.subscriptions)
+  for (const reader of [b, c]) assert.throws(() => rt.inspect(reader, target), /permission denied/)
+  grant(a, b, "look", target)
+  assert.deepEqual(rt.inspect(c, target), owner.subscriptions)
+  assert.throws(() => rt.inspect(b, "@me"), /permission denied/)
+  grant(owner, a, "look", stream)
+  assert.deepEqual(rt.inspect(b, "@me"), rt.inspect(owner, "@me"))
+})
+
+test("whole-stream look does not transfer access through nested attention references", t => {
+  const { owner, a, child } = fixture(t)
+  const other = child(owner, "other")
+  const index = other.thought("confidential")
+  owner.act({ function: "look", args: { target: other.address + "/stream[" + index + "]" } })
+  grant(owner, a, "look", "@me/stream")
+  const ref = a.act({ function: "look", args: { target: "@me/attention" } }) + 1
+  const resolved = () => JSON.stringify(a.resolve([ref])[0]!.resolved)
+  assert.match(resolved(), /reference unavailable/)
+  assert.doesNotMatch(resolved(), /confidential/)
+  const access = grant(other, a, "look", other.address + "/stream")
+  assert.match(resolved(), /confidential/)
+  revoke(other, access)
+  assert.doesNotMatch(resolved(), /confidential/)
+})
+
 test("multi-hop references track live scope, revocation and restoration across replay", t => {
   const { dir, owner, a, b, c } = fixture(t)
   const stream = "@me/stream", target = stream + "[0]"

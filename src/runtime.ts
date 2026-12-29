@@ -142,15 +142,14 @@ export class AgentRuntime {
     if (actor === owner.address || implicit(actor)) return true
 
     // Only the owner can grant across branches. Visit the actor's ancestors
-    // root first, keeping whole-stream grants distinct from exact selectors.
+    // root first, keeping whole-stream grants distinct from exact targets.
     const stream = owner.address + "/stream"
-    const selector = permission === "look" && target.startsWith(stream + "[")
     const exact = new Set<string>(), whole = new Set<string>()
     const extend = (grantor: Agent, canGrantStream: boolean) => {
       for (const g of grantor.grants) {
         if (g.permission !== permission) continue
         if (g.target === target) exact.add(g.to)
-        else if (selector && canGrantStream && g.target === stream) whole.add(g.to)
+        else if (permission === "look" && canGrantStream && g.target === stream) whole.add(g.to)
       }
     }
     extend(owner, true)
