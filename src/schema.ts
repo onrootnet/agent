@@ -31,7 +31,7 @@ export const actionSchema = z.discriminatedUnion("function", [
   action("updateAttention", z.array(z.union([range, pointer, openRange])).min(1))
     .describe("Ordered indices, pointer names, and inclusive ranges. End with one [start, null] range."),
   action("updateModel", model.nullable()),
-  action("grant", grant).describe("Grant access to a resource owned by the caller."),
+  action("grant", grant).describe("Grant access to your own resources, or delegate access you have to a descendant. Delegated access lasts only while you have it."),
   action("revoke", byIndex).describe("Use the original grant index."),
   action("updatePointer", z.strictObject({ name: pointer, selection: selection.nullable() }))
     .describe("Name an ordered selection of indices, inclusive ranges and other pointers. Use null to delete an unused name."),

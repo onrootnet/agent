@@ -226,8 +226,9 @@ export function validateState(
     }
     case "grant": {
       const { to, target, permission } = action.args
-      const { owner: grantor, resource } = split(target)
-      if (grantor !== owner || split(to).resource) throw Error("invalid grant")
+      const { owner: resourceOwner, resource } = split(target)
+      if (split(to).resource) throw Error("invalid grant")
+      if (resourceOwner !== owner && !to.startsWith(owner + "/@")) throw Error("expected a descendant")
       if ((permission === "message" && resource) ||
           (permission === "call" && !/^tools\/[^/]+$/.test(resource)) ||
           (permission === "listen" && !resource.startsWith("events/"))) throw Error("invalid grant target")

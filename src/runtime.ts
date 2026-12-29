@@ -69,6 +69,11 @@ export class AgentRuntime {
     if (seed.address === timeAddress) throw Error("@time is reserved by rootnet")
     if (this.agents.has(seed.address)) throw Error("agent already exists")
     const { type } = seed.first.content
+    for (const row of seed.entries) {
+      if (row.type === "action" && row.content.function === "grant" && !row.metadata.rejected && !row.metadata.failed) {
+        this.checkGrant(seed.address, row.content.args)
+      }
+    }
     for (const { event } of seed.subscriptions) {
       if (event.startsWith(timePrefix)) continue
       const { owner, resource } = split(event)
@@ -132,11 +137,35 @@ export class AgentRuntime {
   }
 
   private allowed(actor: string, owner: Agent, permission: Grant["permission"], target: string) {
-    if (actor === owner.address) return true
-    if ((permission === "look" || permission === "listen") && owner.address.startsWith(actor + "/@")) return true
-    return owner.grants.some(g => g.to === actor && g.permission === permission &&
-      (g.target === target || (permission === "look" && g.target === owner.address + "/stream" &&
-        target.startsWith(g.target + "["))))
+    const implicit = (address: string) => (permission === "look" || permission === "listen") &&
+      owner.address.startsWith(address + "/@")
+    if (actor === owner.address || implicit(actor)) return true
+
+    // Only the owner can grant across branches. Visit the actor's ancestors
+    // root first, keeping whole-stream grants distinct from exact selectors.
+    const stream = owner.address + "/stream"
+    const selector = permission === "look" && target.startsWith(stream + "[")
+    const exact = new Set<string>(), whole = new Set<string>()
+    const extend = (grantor: Agent, canGrantStream: boolean) => {
+      for (const g of grantor.grants) {
+        if (g.permission !== permission) continue
+        if (g.target === target) exact.add(g.to)
+        else if (selector && canGrantStream && g.target === stream) whole.add(g.to)
+      }
+    }
+    extend(owner, true)
+    for (let i = actor.indexOf("/"); i !== -1; i = actor.indexOf("/", i + 1)) {
+      if (exact.has(actor) || whole.has(actor)) return true
+      const ancestor = actor.slice(0, i)
+      if (ancestor === owner.address) continue
+      const full = implicit(ancestor) || whole.has(ancestor)
+      if (full || exact.has(ancestor)) extend(this.get(ancestor), full)
+    }
+    return exact.has(actor) || whole.has(actor)
+  }
+
+  private checkGrant(address: string, { permission, target }: Grant) {
+    if (split(target).owner !== address) this.authorize(address, permission, target)
   }
 
   private authorize(actor: string, permission: Grant["permission"], target: string) {
@@ -272,12 +301,12 @@ export class AgentRuntime {
     }
   }
 
-  private recheck(listener: Agent, owner?: Agent, source?: string) {
+  private recheck(listener: Agent, revokedEvent?: string, source?: string) {
     if (!listener.active) return
     for (const { event, index } of listener.subscriptions) {
       if (event.startsWith(timePrefix)) continue
+      if (revokedEvent && event !== revokedEvent) continue
       const publisher = this.get(split(event).owner)
-      if (owner && publisher !== owner) continue
       if (!this.allowed(listener.address, publisher, "listen", event)) {
         listener.experience({ type: "observation", content: { event, reason: "permission revoked" },
           metadata: { timestamp: now(), function: "revoke", subscription: index, source: source ?? publisher.address } })
@@ -328,8 +357,13 @@ export class AgentRuntime {
         if (actor.type === "natural") throw Error("natural agent")
         break
       case "grant":
-      case "revoke":
-        return () => { for (const listener of this.agents.values()) this.recheck(listener, actor, source) }
+        this.checkGrant(address, a.args)
+        break
+      case "revoke": {
+        const grant = actor.stream.action(a.args.index, "grant").args
+        if (grant.permission !== "listen") break
+        return () => { for (const listener of this.agents.values()) this.recheck(listener, grant.target, source) }
+      }
       case "listen":
         if (a.args.event.startsWith(timePrefix)) return () => this.time.schedule(this)
         this.authorize(address, "listen", a.args.event)
