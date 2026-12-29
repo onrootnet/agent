@@ -1,9 +1,9 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { AgentRuntime, creation, type Action, type AgentProcess, type Experience,
+import { AgentRuntime, actionSchema, creation, type Action, type AgentProcess, type Experience,
   type ModelOutput, type ModelRequest } from "../src/index.ts"
 
 function folder(t: TestContext) {
@@ -39,7 +39,7 @@ test("initial experiences project state without executing actions, then trigger 
   const request = requests[0]!
   assert.deepEqual(Object.keys(request).sort(), ["attention", "model", "tools"])
   assert.deepEqual(request.attention.map(e => e.index), [1, 4, 5, 6])
-  assert(!request.tools.some(t => ["react", "redirect", "redactExperience", "addConditioning"].includes(t.name)))
+  assert(!request.tools.some(t => ["react", "redirect", "editExperience", "redactExperience", "addConditioning"].includes(t.name)))
   assert.equal(request.model.name, "b")
   agent.act({ function: "updateAttention", args: [2] })
   await rt.idle()
@@ -297,18 +297,44 @@ test("retirement is individual and persistent, and suspends tools", async t => {
   await next.idle()
 })
 
-test("content corrections and clearing preserve line numbers and audit actions", t => {
+test("edits are neither callable nor valid seed actions", t => {
   const dir = folder(t)
   const agent = new AgentRuntime().create(dir, [natural()])
-  const index = agent.thought("sensitive")
-  agent.thought("keep")
-  agent.act({ function: "editExperience", args: { index, content: "updated" } })
-  assert.equal(agent.stream.read(index).content, "updated")
-  agent.act({ function: "editExperience", args: { index, content: "" } })
-  assert.equal(agent.stream.read(index).content, "")
-  assert.equal(agent.stream.read(2).content, "keep")
-  assert.equal(agent.stream.length, 5)
-  assert.doesNotMatch(readFileSync(join(dir, "stream", "lines.jsonl"), "utf8"), /sensitive/)
+  const index = agent.thought("original")
+  const edit = { function: "editExperience", args: { index, content: "changed" } } as const
+  assert.equal(actionSchema.safeParse(edit).success, false)
+  const failed = agent.stream.read(agent.act(edit))
+  assert.equal(failed.type, "observation")
+  assert.equal(failed.metadata.failed, true)
+  assert.equal(agent.stream.read(index).content, "original")
+  const history: Experience[] = [agent.stream.read(index), { type: "action", content: edit, metadata }]
+  assert.throws(() => new AgentRuntime().create(folder(t), [natural(), ...history]), /historical action/)
+  const child = agent.act({ function: "createSubagent", args: [ai(), ...history] })
+  assert.equal(agent.stream.read(child).metadata.rejected, true)
+  assert.deepEqual(agent.metadata.subagents, [])
+  assert.equal(new AgentRuntime().open(dir).stream.read(index).content, "original")
+})
+
+test("old edits replay as history without overwriting the saved content or file", t => {
+  const dir = folder(t)
+  const path = join(dir, "stream", "lines.jsonl")
+  const agent = new AgentRuntime().create(dir, [natural()])
+  const index = agent.thought("final")
+  const edits = ["intermediate", "final", "rejected"].map(content => ({
+    type: "action", content: { function: "editExperience", args: { index, content }, reactToResult: false },
+    metadata: content === "rejected" ? { ...metadata, rejected: true } : metadata
+  }))
+  for (const row of [...edits, action({ function: "updateAttention", args: [1, [5, null]] })]) {
+    appendFileSync(path, JSON.stringify(row) + "\n")
+  }
+  const before = readFileSync(path)
+  const restored = new AgentRuntime().open(dir)
+  assert.deepEqual(readFileSync(path), before)
+  edits.forEach((edit, i) => assert.deepEqual(restored.stream.read(i + 2), edit))
+  assert.equal(restored.attention()[0]!.content, "final")
+  assert.equal(restored.thought("next"), 6)
+  assert.deepEqual(readFileSync(path).subarray(0, before.length), before)
+  assert.deepEqual(new AgentRuntime().open(dir).attention().map(row => row.index), [1, 5, 6])
 })
 
 test("a profile grant reveals the agent shape without exposing stream contents or tool definitions", async t => {
@@ -374,12 +400,9 @@ test("creation is zero, the first thought is one, and both survive reconstructio
   const me = new AgentRuntime().create(dir, [natural()])
   assert.equal(me.thought("first"), 1)
   assert.equal(me.thought("second"), 2)
-  me.act({ function: "editExperience", args: { index: 1, content: "new first" } })
-  me.act({ function: "editExperience", args: { index: 0, content: "" } })
-  assert.equal(last(me).metadata.failed, true)
   const restored = new AgentRuntime().open(dir)
   assert.equal(restored.stream.read(0).metadata.function, "create")
-  assert.equal(restored.stream.read(1).content, "new first")
+  assert.equal(restored.stream.read(1).content, "first")
   assert.equal(restored.stream.read(2).content, "second")
   assert.deepEqual(restored.resolve([[0, 2]]).map(row => row.index), [0, 1, 2])
   assert.throws(() => restored.stream.read(restored.stream.length))

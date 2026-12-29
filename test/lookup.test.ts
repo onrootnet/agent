@@ -35,7 +35,7 @@ test("tail lookups freeze inclusive references before the action, including crea
   }
 })
 
-test("pointers survive rebuild, reassignment, edits and clearing without copying the pointed content", t => {
+test("pointers survive rebuild, reassignment and clearing without copying the pointed content", t => {
   const dir = folder(t)
   const runtime = new AgentRuntime()
   const agent = runtime.create(dir, [natural("a"), { type: "action",
@@ -54,11 +54,7 @@ test("pointers survive rebuild, reassignment, edits and clearing without copying
   assert.deepEqual(next.metadata, agent.metadata)
   next.act({ function: "updatePointer", args: { name: "draft", selection: null } })
   assert.equal(look(next, "@a/stream[draft]").content, null)
-  next.act({ function: "editExperience", args: { index, content: "corrected" } })
-  assert.deepEqual(next.resolve([ref.index])[0]!.resolved, next.resolve([index]))
-  next.act({ function: "editExperience", args: { index, content: "" } })
-  assert.deepEqual(next.resolve([ref.index])[0]!.resolved, next.resolve([index]))
-  assert(!JSON.stringify(next.resolve([ref.index])).includes("original"))
+  assert.deepEqual(next.resolve([ref.index])[0]!.resolved, agent.resolve([index]))
   const restored = new AgentRuntime().open(dir)
   assert.equal(restored.metadata.pointers.draft, undefined)
   assert.equal(restored.metadata.pointers.__proto__, proto)
@@ -91,7 +87,7 @@ test("ancestor looks resolve current model inputs and listen without changing th
   const me = runtime.create(folder(t), [natural("me")])
   me.act({ function: "createSubagent", args: [creation({ type: "artificial", id: "π", model: { provider: "test", name: "test" } })] })
   const pi = runtime.get("@me/@π")
-  const note = pi.thought("past")
+  pi.thought("past")
   pi.act({ function: "updateAttention", args: [[2, null]] })
   look(pi, pi.address + "/stream[1]")
   const before = pi.stream.length
@@ -101,7 +97,7 @@ test("ancestor looks resolve current model inputs and listen without changing th
   const event = pi.address + "/events/experience/end"
   me.act({ function: "listen", args: { event } })
   assert.equal(pi.stream.length, before)
-  pi.act({ function: "editExperience", args: { index: note, content: "corrected" } })
+  pi.thought("new entry")
   await runtime.idle()
   assert.equal(me.stream.read(me.stream.length - 1).metadata.source, event)
   const end = me.stream.length
@@ -166,7 +162,6 @@ test("nested pointers follow changes in attention but freeze ranges and duplicat
   const ref = look(a, "@a/stream[work]")
   assert.deepEqual(ref.content, { reference: "@a/stream[1-2,1,0,1-2,1]" })
   a.act({ function: "updatePointer", args: { name: "plan", selection: [2] } })
-  a.act({ function: "editExperience", args: { index: 1, content: "edited" } })
   const restored = new AgentRuntime().open(dir)
   assert.deepEqual(restored.attention().slice(0, 4).map(r => r.index), [2, 0, 2, start])
   assert.deepEqual(restored.resolve([ref.index])[0]!.resolved, a.resolve([1, 2, 1, 0, 1, 2, 1]))

@@ -2,7 +2,9 @@ an agent has an address, a stream and attention. its creation observation at ind
 
 each line in `stream/lines.jsonl` is a thought, action or observation with content and timestamped metadata. indices are zero-based and permanent. opening a tree rebuilds state from the stream. replay never executes recorded actions. overdue timers can fire after replay.
 
-`editExperience` replaces the content of a thought or editable observation and appends the edit action atomically. use the empty string to clear text. previous edit actions retain their arguments. creation, actions, lifecycle, reaction results and authority changes are protected.
+streams are append-only. to correct a saved experience, append a new one. historical `editExperience` actions are readable but cannot be submitted or used in new seeds. old streams already contain the saved content; replay neither reapplies edits nor rewrites the file.
+
+`POST /api/thought` accepts an optional `expectedIndex` query parameter. if the next index differs, the host returns 409 without appending.
 
 attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries.
 
@@ -18,7 +20,7 @@ attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named po
 
 `look` records a result in the caller’s stream. an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners.
 
-`/stream[4]`, `/stream[4-9]` and `/attention` produce references. `/stream[-1]`, `/stream[-10:]` and `/stream[plan]` freeze their indices before the look is appended. a missing pointer returns null. resolution reads the current contents, including edits. `/attention` follows the current selection. nested resolution checks access for each reader, limits size and depth, and stops cycles. `/stream[4]/asset` requires stream access and a host asset adapter.
+`/stream[4]`, `/stream[4-9]` and `/attention` produce references. `/stream[-1]`, `/stream[-10:]` and `/stream[plan]` freeze their indices before the look is appended. a missing pointer returns null. `/attention` follows the current selection. nested resolution checks access for each reader, limits size and depth, and stops cycles. `/stream[4]/asset` requires stream access and a host asset adapter.
 
 an active agent with a model reacts on creation and on reactive observations. `updateModel` replaces the model or sets it to null. the runtime writes a `react` action when a reaction starts. the input ends immediately before this marker. `react` is reserved for the runtime.
 
@@ -28,7 +30,7 @@ the adapter receives the selected model, resolved attention and function schemas
 {"experiences":[{"type":"thought","content":"the totals disagree."},{"type":"action","content":{"function":"look","args":{"target":"@me/stream[4]"},"reactToResult":true}}]}
 ```
 
-on the wire every action specifies `reactToResult`. use null for absent `listen.experience` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads, edit content and subagent seeds) as json strings.
+on the wire every action specifies `reactToResult`. use null for absent `listen.experience` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads and subagent seeds) as json strings.
 
 the adapter waits for successful completion. unreadable json or an invalid envelope fails the reaction without applying any items. otherwise the decoder yields one `thought` or `action` at a time. a malformed item produces a reactive failure observation and stops the list. previous entries and effects remain. the runtime checks each action against current state and permissions as usual. an interruption discards the remaining items. an asynchronous result may arrive after later items have run.
 

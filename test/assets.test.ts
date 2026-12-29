@@ -53,8 +53,6 @@ test("only direct asset looks in attention attach pixels; check current authorit
   assert.equal((await react()).images, undefined)
   grant("@a/stream")
   assert.deepEqual((await react()).images, req.images)
-  owner.act({ function: "editExperience", args: { index, content: "" } })
-  assert.equal((await react()).images, undefined)
 })
 
 test("only two latest distinct opens, none after dropping from attention", async t => {

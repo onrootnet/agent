@@ -53,7 +53,6 @@ export const actionSchema = z.discriminatedUnion("function", [
     .describe('Supply initial experiences. The first is an observation with content {id, type: "artificial", model: null or {provider, name}} and metadata {function: "create", timestamp}. Use an ISO 8601 timestamp. Initial actions set up the subagent without running external effects.'),
   action("retireSubagent", target),
   action("activateSubagent", target),
-  action("editExperience", z.strictObject({ index, content: z.json() })),
 ])
 
 const timestamp = z.iso.datetime({ offset: true })
@@ -87,12 +86,13 @@ const metadata = z.strictObject({
 })
 
 // Historical actions are readable but not callable.
+const edit = action("editExperience", z.strictObject({ index, content: z.json() }))
 const point = action("point", z.strictObject({ name: pointer, index: index.nullable() }))
 const reaction = z.strictObject({ function: z.literal("react"), args: z.strictObject({}) })
 
 export const experienceSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("thought"), content: z.string(), metadata }),
-  z.strictObject({ type: z.literal("action"), content: z.union([actionSchema, reaction, point]), metadata }),
+  z.strictObject({ type: z.literal("action"), content: z.union([actionSchema, reaction, point, edit]), metadata }),
   z.strictObject({ type: z.literal("observation"), content: z.json(), metadata })
 ])
 

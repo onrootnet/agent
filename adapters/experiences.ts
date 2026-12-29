@@ -35,8 +35,7 @@ const args = {
   call: z.strictObject({ tool: text, input: json }),
   createSubagent: json.describe("A JSON-encoded array of initial experiences."),
   retireSubagent: target,
-  activateSubagent: target,
-  editExperience: z.strictObject({ index, content: json })
+  activateSubagent: target
 } satisfies Record<Action["function"], z.ZodType>
 
 export function responseFormat(tools: ModelRequest["tools"]) {

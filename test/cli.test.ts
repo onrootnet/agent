@@ -70,6 +70,9 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
       const thought = await fetch(api + "thought", { headers, method: "POST", body: "test" })
       assert.equal(thought.status, 201)
       assert.deepEqual(await thought.json(), { index: 1 })
+      const edit = await fetch(api + "action", { headers, method: "POST",
+        body: JSON.stringify({ function: "editExperience", args: { index: 1, content: "changed" } }) })
+      assert.equal(edit.status, 400)
       const look = await fetch(api + "action", { headers, method: "POST",
         body: JSON.stringify({ function: "look", args: { target: "@me/stream[-1:]" } }) })
       assert.deepEqual(await look.json(), { index: 2 })
@@ -84,6 +87,14 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
       const page = await (await fetch(api + "stream", { headers })).json()
       assert.equal(page.end, 3)
       assert(!("resolved" in page.entries[3]))
+      const append = (index: string | number) => fetch(api + "thought?expectedIndex=" + index, { headers, method: "POST", body: "next" })
+      for (const invalid of ["", "1.5", "-1", "4&expectedIndex=4", "99999999999999999"]) {
+        assert.equal((await append(invalid)).status, 400)
+      }
+      assert.equal((await append(3)).status, 409)
+      assert.deepEqual(await (await append(4)).json(), { index: 4 })
+      assert.equal((await append(4)).status, 409)
+      assert.equal((await (await fetch(api + "stream", { headers })).json()).end, 4)
       const body = JSON.stringify({ function: "createSubagent", args: [
         creation({ type: "artificial", id: "π", model: { provider: "mock", name: "demo" } })
       ] })

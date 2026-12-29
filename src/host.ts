@@ -143,6 +143,13 @@ export async function serve(directory: string, port: number, adapters: Adapters)
         let index: number
         if (url.pathname === "/api/thought") {
           if (!input.trim()) throw Error("empty thought")
+          const expected = url.searchParams.getAll("expectedIndex")
+          if (expected.length) {
+            if (expected.length !== 1 || !/^\d+$/.test(expected[0]!) || !Number.isSafeInteger(Number(expected[0]))) {
+              throw Error("invalid expected index")
+            }
+            if (Number(expected[0]) !== agent.stream.length) return json(409, { error: "stream advanced" })
+          }
           index = agent.thought(input)
         } else {
           const parsed = actionSchema.safeParse(JSON.parse(input))

@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto"
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { creationSchema, experienceSchema, type Range, type Tool, type Action, type Creation, type Experience } from "./schema.ts"
 import { timePrefix, timeAddress, timeOf } from "./time.ts"
@@ -46,12 +45,6 @@ function updateMetadata(m: AgentMetadata, entry: Experience, index: number) {
     case "deleteTool": m.tools = m.tools.filter(i => i !== a.args.index); break
     case "createSubagent": m.subagents.push(creationSchema.parse(a.args[0]).content.id); break
   }
-}
-
-function replace(path: string, data: string) {
-  const temp = path + "." + randomUUID()
-  writeFileSync(temp, data, { flag: "wx", mode: 0o600, flush: true })
-  renameSync(temp, path)
 }
 
 function stamp(path: string) {
@@ -138,19 +131,7 @@ export class Stream {
   append(entry: Experience) {
     if (stamp(this.file) !== this.version) throw Error("stream changed outside this process")
     const row = JSON.stringify(entry)
-    const a = entry.type === "action" && !entry.metadata.rejected ? entry.content : null
-    if (a?.function === "editExperience") {
-      const { index, content } = a.args
-      const target = this.read(index)
-      const corrected = JSON.stringify({ ...target, content, metadata: { ...target.metadata, message: undefined } })
-      const lines = [...this.rows, row]
-      lines[index] = corrected
-      replace(this.file, lines.join("\n") + "\n")
-      this.rows[index] = corrected
-      // Edits cannot change any field used by the projection.
-    } else {
-      appendFileSync(this.file, row + "\n", { flush: true })
-    }
+    appendFileSync(this.file, row + "\n", { flush: true })
     this.rows.push(row)
     updateMetadata(this.state, entry, this.length - 1)
     this.version = stamp(this.file)
@@ -274,15 +255,6 @@ export function validateState(
       if (toolAt(read(action.args.index)).id !== action.args.tool.id) throw Error("tool id is immutable")
       break
     case "deleteTool": requireIndex(m.tools, action.args.index); break
-    case "editExperience": {
-      const entry = read(action.args.index)
-      if (action.args.index === 0 || entry.type === "action" || entry.metadata.redacted ||
-          ["retire", "activate", "retireSubagent", "activateSubagent", "react", "revoke"].includes(entry.metadata.function ?? "")) {
-        throw Error("cannot rewrite agent state or a redacted experience")
-      }
-      if (entry.type === "thought" &&
-          typeof action.args.content !== "string") throw Error("thoughts must be text")
-    }
   }
 }
 
@@ -303,6 +275,7 @@ export function initialState(input: unknown[], parent?: string) {
       throw Error("reserved lifecycle or authority observation")
     }
     if (row.type === "action") {
+      if (row.content.function === "editExperience") throw Error("historical action only")
       if (row.content.function === "point") throw Error("use updatePointer")
       if (row.content.function === "react") throw Error("reserved runtime action")
       if (row.content.function === "createSubagent") throw Error("a synthetic creation cannot establish a child process")
