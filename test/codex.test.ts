@@ -148,6 +148,27 @@ test("ordered calls support arrays, objects and nested rootnet tool inputs", asy
   assert.deepEqual(demo.stream.read(6).content,{test:[1,false,null]})
 })
 
+test("listen decodes a nullable revisit index and an explicit interrupt flag", async t => {
+  const { directory } = fixture(t, `
+    if (JSON.parse(input).attention.length === 1) {
+      reply(action("listen",{event:"@demo/events/ready",revisitExperienceAt:null,interrupt:false}),
+        action("listen",{event:"@demo/events/urgent",revisitExperienceAt:0,interrupt:true}),
+        action("emit",{event:"ready",payload:"null"}), note("finished"))
+    } else reply()
+    finish()
+  `)
+  const runtime = new AgentRuntime({ providers })
+  t.after(() => runtime.stop())
+  const demo = runtime.create(directory, [agent()])
+  await runtime.idle()
+  assert.deepEqual(demo.subscriptions, [
+    { index: 2, event: "@demo/events/ready", interrupt: false },
+    { index: 3, event: "@demo/events/urgent", revisitExperienceAt: 0, interrupt: true }
+  ])
+  assert.equal(demo.stream.read(5).metadata.function, "emit")
+  assert.equal(demo.stream.read(6).content, "finished")
+})
+
 test("a reactive result discards the remaining items", async t => {
   const { directory } = fixture(t, `
     if (JSON.parse(input).attention.length === 1) {

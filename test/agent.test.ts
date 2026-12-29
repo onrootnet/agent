@@ -92,6 +92,88 @@ test("interrupt preserves the partial thought and waits for iterator teardown", 
   assert.deepEqual(agent.tools, [])
 })
 
+function busyListener(t: TestContext) {
+  const started = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>()
+  const requests: ModelRequest[] = [], order: string[] = []
+  const rt = new AgentRuntime({
+    async *streamModel(request, signal): AsyncGenerator<ModelOutput> {
+      requests.push(request)
+      order.push("start")
+      if (requests.length !== 1) return
+      try {
+        yield { type: "thoughtDelta", text: "early" }
+        started.resolve(signal)
+        await release.promise
+        yield { type: "thoughtDelta", text: " late" }
+        yield { type: "thoughtEnd" }
+      } finally { order.push("teardown") }
+    }
+  })
+  const agent = rt.create(folder(t), [ai(),
+    action({ function: "listen", args: { event: "@π/events/ready" } }),
+    action({ function: "listen", args: { event: "@π/events/urgent", interrupt: true } })
+  ])
+  return { rt, agent, started: started.promise, release: release.resolve, requests, order }
+}
+
+test("busy listeners record events immediately, finish naturally and react once per batch", async t => {
+  const { rt, agent, started, release, requests, order } = busyListener(t)
+  const signal = await started
+  const boundary = "@π/events/emit/end"
+  agent.act({ function: "listen", args: { event: boundary, interrupt: false, revisitExperienceAt: 0 } })
+  agent.act({ function: "emit", args: { event: "ready", payload: "one" } })
+  agent.act({ function: "emit", args: { event: "ready", payload: "two" } })
+  await Promise.resolve()
+  const deliveries = agent.attention().filter(e => e.metadata.function === "emit")
+  assert.deepEqual(deliveries.map(e => e.content), ["one", null, "two", null])
+  assert.equal(deliveries[1]!.metadata.source, boundary)
+  assert.deepEqual(deliveries[1]!.resolved, { index: 0, ...agent.stream.read(0) })
+  assert.equal(signal.aborted, false)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(requests[0]!.attention.map(e => e.index), [0, 1, 2])
+  release()
+  await rt.idle()
+  assert.deepEqual(order, ["start", "teardown", "start"])
+  const input = requests[1]!.attention
+  assert.deepEqual(input.slice(-6, -2), deliveries)
+  assert.equal(input.at(-2)!.content, "early late")
+  assert.equal(input.at(-1)!.metadata.function, "react")
+  assert.doesNotMatch(JSON.stringify(input.at(-1)!.content), /interrupted/)
+  assert.deepEqual(agent.stream.read(input.length).content, { function: "react", args: {} })
+  agent.act({ function: "emit", args: { event: "ready", payload: "resting" } })
+  await rt.idle()
+  assert.equal(requests.length, 3)
+  assert.equal(requests[2]!.attention.at(-2)!.content, "resting")
+})
+
+for (const cause of ["urgent event", "message", "reactive result"]) {
+  test(cause + " interrupts despite a pending event and shares the next reaction", async t => {
+    const { rt, agent, started, release, requests, order } = busyListener(t)
+    const signal = await started
+    rt.publish(agent, "ready", "before")
+    await Promise.resolve()
+    assert.equal(last(agent).content, "before")
+    assert.equal(signal.aborted, false)
+    if (cause === "urgent event") rt.publish(agent, "urgent", cause)
+    if (cause === "message") agent.act({ function: "message", args: { to: agent.address, message: cause }, reactToResult: false })
+    if (cause === "reactive result") agent.act({ function: "look", args: { target: "@π/stream" } })
+    rt.publish(agent, "ready", "after")
+    await Promise.resolve()
+    assert(signal.aborted)
+    assert.equal(last(agent).content, "after")
+    assert.equal(requests.length, 1)
+    release()
+    await rt.idle()
+    assert.deepEqual(order, ["start", "teardown", "start"])
+    const input = requests[1]!.attention
+    assert.equal(input.at(-1)!.content, "after")
+    assert.deepEqual(input.filter(e => e.type === "thought").map(e => e.content), ["early"])
+    const results = input.filter(e => e.metadata.function === "react")
+    assert.equal(results.length, 1)
+    assert.partialDeepStrictEqual(results[0]!.content, { interrupted: true })
+  })
+}
+
 test("a failed reaction rests and the next request sees the partial thought and error", async t => {
   const requests: ModelRequest[] = []
   const errors: unknown[] = []
@@ -233,6 +315,31 @@ test("react is runtime-only, records usage once, and never wakes itself", async 
   assert.throws(() => runtime.create(folder(t), [natural("other"), agent.stream.read(1)]))
 })
 
+test("listen validates new seeds and calls while replay preserves historical rows", async t => {
+  const dir = folder(t)
+  const event = "@me/events/ready"
+  const legacy = { function: "listen", args: { event: "@me/events/old", experience: 0 } } as const
+  const oldRow = { type: "action", content: legacy, metadata } as const
+  const rt = new AgentRuntime()
+  assert.equal(actionSchema.safeParse(legacy).success, false)
+  assert.throws(() => rt.create(dir, [natural(), oldRow]))
+  assert.throws(() => rt.create(dir, [natural(), action({ function: "listen", args: { event, revisitExperienceAt: 1 } })]), /unknown initial experience/)
+  const me = rt.create(dir, [natural(), action({ function: "listen", args: { event } })])
+  const args = { event: "@me/events/new", revisitExperienceAt: 0, interrupt: true }
+  const index = me.act({ function: "listen", args })
+  const path = join(dir, "stream", "lines.jsonl")
+  appendFileSync(path, JSON.stringify(oldRow) + "\n")
+  const before = readFileSync(path)
+  const next = new AgentRuntime()
+  const restored = next.open(dir)
+  assert.deepEqual(readFileSync(path), before)
+  assert.deepEqual(restored.stream.read(index + 1), oldRow)
+  assert.deepEqual(restored.subscriptions.slice(0, 2), [{ index: 1, event }, { index, ...args }])
+  next.publish(restored, "new")
+  await next.idle()
+  assert.deepEqual(restored.attention().at(-1)!.resolved, { index: 0, ...restored.stream.read(0) })
+})
+
 test("revocation cancels pending event delivery and records why", async t => {
   const rt = new AgentRuntime()
   const reader = rt.create(folder(t), [natural()])
@@ -240,7 +347,7 @@ test("revocation cancels pending event delivery and records why", async t => {
   const event = "@news/events/ready"
   const grant = source.act({ function: "grant", args: { permission: "listen", target: event, to: "@me" } })
   const memory = reader.thought("read this")
-  const sub = reader.act({ function: "listen", args: { event, experience: memory } })
+  const sub = reader.act({ function: "listen", args: { event, revisitExperienceAt: memory } })
   source.act({ function: "emit", args: { event: "ready", payload: "one" } })
   await rt.idle()
   assert.equal(last(reader).content, "one")

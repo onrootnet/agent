@@ -26,8 +26,8 @@ const args = {
   look: target,
   message: z.strictObject({ to: text, message: text }),
   emit: z.strictObject({ event: text, payload: json }),
-  listen: z.strictObject({ event: text, experience: index.nullable() })
-    .transform(({ event, experience }) => experience === null ? { event } : { event, experience }),
+  listen: z.strictObject({ event: text, revisitExperienceAt: index.nullable(), interrupt: z.boolean() })
+    .transform(({ revisitExperienceAt, ...rest }) => revisitExperienceAt === null ? rest : { ...rest, revisitExperienceAt }),
   unlisten: byIndex,
   createTool: tool,
   updateTool: z.strictObject({ index, tool }),
@@ -61,7 +61,7 @@ export function responseFormat(tools: ModelRequest["tools"]) {
   })
 
   // Parse the envelope once, but only decode each entry when the runtime asks
-  // for it. A reactive observation can close the iterator at any yield.
+  // for it. An interruption can close the iterator at any yield.
   function* decode(answer: string): Generator<ModelOutput> {
     let value: unknown
     try { value = JSON.parse(answer) } catch { throw Error("invalid response JSON") }

@@ -53,9 +53,9 @@ export class TimeAgent {
           content: { timestamp },
           metadata: {
             timestamp: now(), function: "emit", source: subscription.event,
-            subscription: subscription.index, revisit: subscription.experience
+            subscription: subscription.index, revisit: subscription.revisitExperienceAt
           }
-        })
+        }, subscription.interrupt ? "interrupt" : "schedule")
       } catch (error) {
         runtime.report(error, agent.address)
       }

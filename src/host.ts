@@ -53,7 +53,7 @@ export async function serve(directory: string, port: number, adapters: Adapters)
         let preview: (() => void) | undefined
         if (req.method === "POST") {
           const action = actionSchema.parse(JSON.parse(await body(req)))
-          if (action.function !== "listen" || action.args.experience !== undefined ||
+          if (action.function !== "listen" || action.args.revisitExperienceAt !== undefined ||
               split(action.args.event).resource !== "events/experience/end") throw Error("expected an experience listener")
           if (res.destroyed) return
           const existing = agent.subscriptions.find(s => s.event === action.args.event)

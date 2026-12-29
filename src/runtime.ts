@@ -293,8 +293,10 @@ export class AgentRuntime {
         this.track(Promise.resolve().then(() => {
           if (!listener.active || !listener.metadata.subscriptions.includes(sub.index) ||
               !this.allowed(listener.address, agent, "listen", event)) return
-          listener.experience({ type: "observation", content: payload,
-            metadata: { timestamp: now(), function: "emit", source: event, revisit: sub.experience } })
+          listener.experience({
+            type: "observation", content: payload,
+            metadata: { timestamp: now(), function: "emit", source: event, revisit: sub.revisitExperienceAt }
+          }, sub.interrupt ? "interrupt" : "schedule")
         }))
       }
     }

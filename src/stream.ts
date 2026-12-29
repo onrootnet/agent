@@ -79,6 +79,7 @@ export class Stream {
       // Replay old streams without rewriting their entries.
       if (entry.type === "action") {
         const action = entry.content
+        if (action.function === "listen") delete action.args.experience
         if (action.function === "create") action.function = "createSubagent"
         if (["retire", "activate", "redirect", "addConditioning", "removeConditioning", "redactExperience"].includes(action.function) ||
             (action.function === "createTool" && action.args.execute)) continue
@@ -237,7 +238,7 @@ export function validateState(
     case "revoke": requireIndex(m.authority, action.args.index); break
     case "unlisten": requireIndex(m.subscriptions, action.args.index); break
     case "listen": {
-      const { event, experience } = action.args
+      const { event, revisitExperienceAt } = action.args
       const { owner, resource } = split(event)
       if (!resource.startsWith("events/")) throw Error("expected event address")
       if (owner === timeAddress) timeOf(event)
@@ -245,7 +246,7 @@ export function validateState(
         const row = read(index)
         return row.type === "action" && row.content.function === "listen" && row.content.args.event === event
       })) throw Error("already listening")
-      if (experience !== undefined) read(experience)
+      if (revisitExperienceAt !== undefined) read(revisitExperienceAt)
       break
     }
     case "createTool":

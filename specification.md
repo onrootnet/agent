@@ -22,7 +22,7 @@ attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named po
 
 `/stream[4]`, `/stream[4-9]` and `/attention` produce references. `/stream[-1]`, `/stream[-10:]` and `/stream[plan]` freeze their indices before the look is appended. a missing pointer returns null. `/attention` follows the current selection. nested resolution checks access for each reader, limits size and depth, and stops cycles. `/stream[4]/asset` requires stream access and a host asset adapter.
 
-an active agent with a model reacts on creation and on reactive observations. `updateModel` replaces the model or sets it to null. the runtime writes a `react` action when a reaction starts. the input ends immediately before this marker. `react` is reserved for the runtime.
+an active agent with a model reacts on creation and on reactive observations. reactive observations received before the next reaction starts share that reaction. `updateModel` replaces the model or sets it to null. the runtime writes a `react` action when a reaction starts. the input ends immediately before this marker. `react` is reserved for the runtime.
 
 the adapter receives the selected model, resolved attention and function schemas. codex requests one structured response with no native tools. the shared response format allows zero or more thoughts and actions in order. only the runtime supplies observations, metadata and reaction markers.
 
@@ -30,13 +30,13 @@ the adapter receives the selected model, resolved attention and function schemas
 {"experiences":[{"type":"thought","content":"the totals disagree."},{"type":"action","content":{"function":"look","args":{"target":"@me/stream[4]"},"reactToResult":true}}]}
 ```
 
-on the wire every action specifies `reactToResult`. use null for absent `listen.experience` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads and subagent seeds) as json strings.
+on the wire every action specifies `reactToResult` and every `listen` specifies `interrupt`. use null for absent `revisitExperienceAt` or model options. encode arbitrary json (tool inputs and schemas, model options, event payloads and subagent seeds) as json strings.
 
 the adapter waits for successful completion. unreadable json or an invalid envelope fails the reaction without applying any items. otherwise the decoder yields one `thought` or `action` at a time. a malformed item produces a reactive failure observation and stops the list. previous entries and effects remain. the runtime checks each action against current state and permissions as usual. an interruption discards the remaining items. an asynchronous result may arrive after later items have run.
 
 `usage` supplies context usage and window size in tokens. adapters can also stream `thoughtDelta` chunks followed by `thoughtEnd` or supply a native `call` with a function name and input. a streamed draft becomes one durable thought on completion or interruption.
 
-a new reactive observation interrupts the current reaction. the next call waits for provider teardown. an action with `reactToResult: false` receives its result passively. a provider failure also rests. every finished reaction has one passive observation linked to its action by `metadata.source`. it contains `contextUsed`, `contextWindow` and `durationMs`, with null for unreported token metrics. an interruption adds `interrupted: true`. a failure adds `error` and `metadata.failed`.
+reactive observations other than event deliveries interrupt the current reaction. the next call waits for provider teardown. results of actions with `reactToResult: false` and provider failures do not trigger reactions. every finished reaction has one passive observation linked to its action by `metadata.source`. it contains `contextUsed`, `contextWindow` and `durationMs`, with null for unreported token metrics. an interruption adds `interrupted: true`. a failure adds `error` and `metadata.failed`.
 
 `grant` authorizes a specific agent to look, listen, message or call. grants match the permission and exact target, except that a `look` grant on an agent’s `/stream` covers every `look` on that agent. ancestors have implicit look and listen access to descendants. descendants do not inherit access automatically.
 
@@ -46,6 +46,8 @@ an agent can grant access to its own resources or delegate its access to descend
 
 `createTool` registers an id, description, endpoint and input and output schemas. `updateTool` and `deleteTool` take the current definition index. `call` addresses a tool at `@owner/tools/name`. the cli maps a `rootnet:name` endpoint to a local unix socket. the service checks the caller and target and validates the input. service startup is independent of agent creation and replay. the caller receives the result.
 
-`listen` subscribes to `@agent/events/name` or a function boundary such as `@agent/events/react/start` or `@agent/events/react/end`. `emit` sends a custom event. a subscription may name an experience to revisit on delivery. `unlisten` takes the subscription index. `@time/events/<unix seconds>` fires once. when the last path to an event is revoked, active listeners lose that subscription, even if an intermediary revoked access. restoring access does not recreate removed subscriptions.
+`emit` sends a custom event. `listen` subscribes to `@agent/events/name`, a function boundary (`@agent/events/function/start` or `@agent/events/function/end`) or a one-shot timer (`@time/events/<unix seconds>`). delivery records an observation immediately and schedules a reaction without interrupting the current one unless `interrupt: true`. `revisitExperienceAt` optionally names an existing index in the listener’s stream to resolve with the observation.
+
+`unlisten` takes the subscription index. when the last path to an event is revoked, active listeners lose that subscription, even if an intermediary revoked access. restoring access does not recreate removed subscriptions.
 
 `createSubagent` takes an ordered array of initial experiences beginning with an artificial creation observation. seed actions establish local state without dispatching effects. `retireSubagent` suspends the target descendant. `activateSubagent` resumes it. `@root` groups independent trees and confers no authority.

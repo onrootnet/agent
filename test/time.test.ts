@@ -17,8 +17,8 @@ function setup(t: TestContext) {
   return dir
 }
 
-function listen(agent: AgentProcess, seconds: number, experience?: number) {
-  return agent.act({ function: "listen", args: { event: event(seconds), experience } })
+function listen(agent: AgentProcess, seconds: number, revisitExperienceAt?: number) {
+  return agent.act({ function: "listen", args: { event: event(seconds), revisitExperienceAt } })
 }
 
 test("one timer follows the earliest active timestamp across agents", t => {
@@ -51,6 +51,32 @@ test("one timer follows the earliest active timestamp across agents", t => {
   assert.equal(b.stream.length, 6)
 })
 
+for (const interrupt of [false, true]) {
+  test(`a timer delivers during a reaction with interrupt=${interrupt}`, async t => {
+    const dir = setup(t)
+    const started = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>()
+    const requests: ModelRequest[] = []
+    const rt = new AgentRuntime({ async *streamModel(request, signal) {
+      requests.push(request)
+      started.resolve(signal)
+      await release.promise
+    } })
+    const agent = rt.create(dir, [artificial()])
+    const signal = await started.promise
+    const index = agent.act({ function: "listen", args: { event: event(1), revisitExperienceAt: 0, ...(interrupt && { interrupt }) } })
+    t.mock.timers.tick(1000)
+    const delivery = agent.stream.length - 1
+    assert.equal(agent.stream.read(delivery).metadata.subscription, index)
+    assert.equal(signal.aborted, interrupt)
+    assert.deepEqual(agent.subscriptions, [])
+    release.resolve()
+    await rt.idle()
+    assert.equal(requests.length, 2)
+    assert.deepEqual(requests[1]!.attention[delivery]!.resolved, { index: 0, ...agent.stream.read(0) })
+    assert.deepEqual(new AgentRuntime().open(dir).subscriptions, [])
+  })
+}
+
 test("restart delivers overdue times in order and replay never repeats them", async t => {
   const dir = setup(t)
   const rt = new AgentRuntime()
@@ -79,7 +105,7 @@ test("a seeded alarm waits through retirement and wakes the reactivated agent", 
   const rt = new AgentRuntime({ async *streamModel(request) { requests.push(request) } })
   const me = rt.create(dir, [natural("me")])
   me.act({ function: "createSubagent", args: [artificial(), {
-    type: "action", content: { function: "listen", args: { event: event(5), experience: 0 } },
+    type: "action", content: { function: "listen", args: { event: event(5), revisitExperienceAt: 0 } },
     metadata: { timestamp: new Date().toISOString() }
   }] })
   const child = rt.get("@me/@π")

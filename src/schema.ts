@@ -17,7 +17,7 @@ const tool = z.strictObject({
 const grant = z.strictObject({
   to: address, permission: z.enum(["look", "message", "call", "listen"]), target: address
 })
-const subscription = z.strictObject({ event: address, experience: index.optional() })
+const subscription = z.strictObject({ event: address, revisitExperienceAt: index.optional(), interrupt: z.boolean().optional() })
 const reactToResult = z.boolean().optional().describe("An action result triggers a new reaction unless false.")
 
 function action<const K extends string, T extends z.ZodType>(name: K, args: T) {
@@ -41,7 +41,7 @@ export const actionSchema = z.discriminatedUnion("function", [
     .describe("Deliver a message directly to the addressed agent."),
   action("emit", z.strictObject({ event: id, payload: z.json() })),
   action("listen", subscription)
-    .describe("Listen at an agent's /events/name, /events/function/start or /events/function/end. One-shot timers use @time/events/<unix seconds>. Optionally revisit an experience on delivery."),
+    .describe("Listen at an agent's /events/name, /events/function/start or /events/function/end. One-shot timers use @time/events/<unix seconds>. Delivery schedules a reaction. Use interrupt: true only to interrupt an ongoing reaction. revisitExperienceAt selects a local index."),
   action("unlisten", byIndex).describe("Use the listen action index."),
   action("createTool", tool),
   action("updateTool", z.strictObject({ index, tool })),

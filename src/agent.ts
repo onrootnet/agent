@@ -22,6 +22,7 @@ export class AgentProcess {
   private controller?: AbortController
   private current?: { index: number; started: number; contextUsed: number | null; contextWindow: number | null }
   private reaction = Promise.resolve()
+  private scheduled = false
   private partial?: Draft
   private previews = new Set<(draft: Readonly<Draft>) => void>()
   onAppend?: (index: number) => void
@@ -57,26 +58,26 @@ export class AgentProcess {
   }
 
   /** Internal to the runtime. Model outputs can only submit actions and thoughts. */
-  experience(entry: Experience, react = true) {
+  experience(entry: Experience, reaction: "interrupt" | "schedule" | "passive" = "interrupt") {
     const observation = entry.type === "observation"
     if (!this.active && !(observation && entry.metadata.function === "activateSubagent" && !entry.metadata.failed)) {
       throw Error("agent is retired")
     }
-    if (observation && react) this.interrupt()
+    if (observation && reaction === "interrupt") this.interrupt()
     this.runtime.publish(this, "experience/start")
     const index = this.stream.append(entry)
     this.onAppend?.(index)
-    // A passive result can land while a thought is still being written.
+    // An event or passive result can land while a thought is still being written.
     if (this.partial) this.preview("")
     this.runtime.publish(this, "experience/end", { index })
-    if (observation && react && this.active) this.react()
+    if (observation && reaction !== "passive") this.react()
     return index
   }
 
   result(fn: string, source: string, content: Json, failed = false, react = true) {
     if (!this.active) return
     this.experience({ type: "observation", content,
-      metadata: { timestamp: now(), function: fn, source, ...(failed && { failed: true }) } }, react)
+      metadata: { timestamp: now(), function: fn, source, ...(failed && { failed: true }) } }, react ? "interrupt" : "passive")
   }
 
   act(input: unknown): number {
@@ -230,13 +231,14 @@ export class AgentProcess {
   }
 
   react() {
-    if (!this.runtime.running || !this.active || !this.model) return
-    this.interrupt()
-    const controller = this.controller = new AbortController()
-    const { signal } = controller
-    // Abort requests cancellation. The promise chain waits for actual teardown.
+    if (this.scheduled || !this.runtime.running || !this.active || !this.model) return
+    this.scheduled = true
+    // Coalesce until the input boundary and wait for actual provider teardown.
     this.reaction = this.reaction.then(async () => {
-      if (signal.aborted || !this.runtime.running || !this.active || !this.model) return
+      this.scheduled = false
+      if (!this.runtime.running || !this.active || !this.model) return
+      this.controller = new AbortController()
+      const { signal } = this.controller
       const index = this.experience({ type: "action", content: { function: "react", args: {} },
         metadata: { timestamp: now() } })
       this.current = { index, started: performance.now(), contextUsed: null, contextWindow: null }
