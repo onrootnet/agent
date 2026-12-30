@@ -48,10 +48,72 @@ an agent can grant access to its own resources or delegate its access to descend
 
 only the final recipient gets the message observation. `metadata.source` points to the original action and `metadata.to` names the intended recipient. redirected deliveries include `metadata.via` listing redirecting addresses in order. only fallback deliveries include `metadata.redirectFailed: true`, with no `via`. the sender gets one `delivered` result on success.
 
-`createTool` registers an id, description, endpoint and input and output schemas. `updateTool` and `deleteTool` take the current definition index. `call` addresses a tool at `@owner/tools/name`. the cli maps a `rootnet:name` endpoint to a local unix socket. the service checks the caller and target and validates the input. service startup is independent of agent creation and replay. the caller receives the result.
-
 `emit` sends a custom event. `listen` subscribes to `@agent/events/name`, a function boundary (`@agent/events/function/start` or `@agent/events/function/end`) or a one-shot timer (`@time/events/<unix seconds>`). delivery records an observation immediately and schedules a reaction without interrupting the current one unless `interrupt: true`. `revisitExperienceAt` optionally names an existing index in the listener’s stream to resolve with the observation.
 
 `unlisten` takes the subscription index. when the last path to an event is revoked, active listeners lose that subscription, even if an intermediary revoked access. restoring access does not recreate removed subscriptions.
 
 `createSubagent` takes an ordered array of initial experiences beginning with an artificial creation observation. seed actions establish local state without dispatching effects. `retireSubagent` suspends the target descendant. `activateSubagent` resumes it. `@root` groups independent trees and confers no authority.
+
+## function tools
+
+`createTool` and `updateTool` take the same complete definition. creation requires a new id; replacement requires an existing id. `deleteTool` takes only `{id}`. metadata maps each current id to its defining action index. historical endpoints, synchronous callbacks and index-based mutations remain readable but install no tools. use `createTool` to restore a retired endpoint’s name. review existing grants first: they follow the address, not the definition.
+
+```json
+{
+  "function": "createTool",
+  "args": {
+    "id": "count",
+    "description": "count experiences in @me’s stream",
+    "input": {"type": "object", "additionalProperties": false},
+    "output": {"type": "integer", "minimum": 0},
+    "execute": "async self => (await self.look({target: '@me/stream'})).length"
+  }
+}
+```
+
+`call({tool: "@owner/tools/name", input})` requires call access and an active owner. the caller receives the json result or a failure. each invocation runs the selected definition in a fresh QuickJS sandbox. `execute` is a javascript function expression beginning with `async`, called as `(self, input)`. no host files, modules, process environment or network are available except through the interfaces below.
+
+`input` and `output` are json schema objects (draft-07 by default; set `$schema` to `https://json-schema.org/draft/2020-12/schema` for 2020-12). both compile at invocation before any effects. no external loading, asynchronous schemas or format checks. invalid input prevents execution. invalid output or an uncaught exception fails the call without undoing effects.
+
+`self` acts as the tool owner, not the caller. `await self.look({target})` returns resolved data (including `{length}` for `/stream`), `self.message({to, message})` resolves to `"delivered"`, `self.emit({event, payload})` to null and `self.call({tool, input})` to the nested result. failures reject. each action uses current owner permissions and is recorded in the owner’s stream with `metadata.source` pointing to the invoking call. its result, if any, is passive and points to that action. recipients and subscribers react normally.
+
+await all required work. settlement discards queued work and cancels outstanding requests where possible. interruption of a model reaction does not cancel a launched tool. retiring the owner or stopping the runtime aborts its invocations.
+
+up to eight invocations run concurrently per runtime. a top-level call and its descendants share a 3,700 second deadline, a maximum depth of four including the first call and 64 requests (actions and fetches). each invocation allows eight outstanding requests, five seconds of active worker time excluding waits and 96 MiB of wasm memory. each json message is limited to 8 MiB utf-8, depth 64 and 100,000 values. requests dispatched together share the byte and value limits. queued replies share a 16 MiB limit.
+
+## secrets and external services
+
+when opening a tree, rootnet reads `.rootnet.secrets.json` beside the root agent’s `stream/` directory, one file per member of `@root`. use a regular file owned by the running user, mode `0600`, without links. keep it out of version control, streams and model inputs. a missing file means no secrets. invalid files prevent startup. restart to reload.
+
+```json
+{
+  "COMPUTER_KEY": {
+    "value": "<raw-token>",
+    "agents": ["@me/@assistant"],
+    "origin": "https://computer.example.com"
+  }
+}
+```
+
+names match `[A-Za-z_][A-Za-z_0-9]*` except `__proto__`. each entry has exactly these three fields: a nonempty visible ascii value without spaces, a nonempty list of exact owner addresses (no inheritance) and a canonical https origin without a trailing slash, path or default port. `self.env.NAME` is an opaque reference. the host inserts the value only for that owner and origin in `Authorization` or `X-API-Key` (case insensitive), either raw or prefixed with `Bearer `. never interpolate a reference into a string.
+
+```js
+async (self, input) => {
+  const response = await fetch('https://computer.example.com/run', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: ['Bearer ', self.env.COMPUTER_KEY]
+    },
+    body: JSON.stringify(input)
+  })
+  if (!response.ok) throw Error('computer request failed: ' + response.status)
+  return await response.json()
+}
+```
+
+`fetch(url, {method, headers, body})` is a host-mediated https request, not a rootnet action. even without credentials, the origin must be configured for the owner. use a trusted tls certificate. methods are GET (default), HEAD, POST, PUT, PATCH and DELETE. headers are a name-to-value object. ordinary values are printable ascii strings. the optional body is a string, not allowed for GET or HEAD. rootnet rejects url credentials, does not follow redirects or send ambient cookies, and does not expose response headers. responses expose `status`, `ok` (2xx), `text()` and `json()`. send uncompressed utf-8 within the message limits. transport failures reject; non-2xx responses do not.
+
+the service runs independently and receives exactly the request the function constructs. no automatic caller, target or input envelope is added. authenticate the credential, not identity claims in the request. restrict operations and validate inputs at the service. use separate origins and narrowly scoped credentials for different privileges. any tool the authorized owner defines can use that credential anywhere on that origin. never return sensitive data, including in errors. rootnet rejects literal echoes of supplied secret values in response bodies but cannot prevent a service from disclosing transformed credentials or other private data.
+
+for optional image previews, a tool can return `{imageId}`. a trusted provider module can export `toolImage(tool, id, caller, target)` returning a jpeg buffer or undefined. check the exact tool address, caller and image authorization before serving bytes. no image service is contacted by default.

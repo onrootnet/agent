@@ -135,17 +135,17 @@ test("text stays a thought, structured message arguments survive quotes and line
 test("ordered calls support arrays, objects and nested rootnet tool inputs", async t => {
   const { directory } = fixture(t, `
     reply(action("updateAttention",[[0,null]]), note("remember"),
-      action("createTool",{id:"echo",endpoint:"local",description:"",input:"{}",output:"{}"}),
+      action("createTool",{id:"echo",execute:"async (self, input) => input",description:"",input:"{}",output:"{}"}),
       action("call",{tool:"@demo/tools/echo",input:JSON.stringify({test:[1,false,null]})},false))
     finish()
   `)
-  const runtime = new AgentRuntime({ providers: { codex: streamCodex }, async callTool(_, input) { return input } })
+  const runtime = new AgentRuntime({ providers: { codex: streamCodex } })
   t.after(() => runtime.stop())
   const demo = runtime.create(directory, [agent()])
   await runtime.idle()
   assert.equal(demo.metadata.attention,2)
   assert.equal(demo.stream.read(3).content,"remember")
-  assert.deepEqual(demo.stream.read(6).content,{test:[1,false,null]})
+  assert.deepEqual(demo.attention().find(row => row.metadata.function === "call")?.content,{test:[1,false,null]})
 })
 
 test("redirectMessages decodes an exception list and a null destination to clear", async t => {
@@ -302,11 +302,11 @@ test("other providers never fall back to codex", async () => {
 test("the configured provider attaches authorized tool previews without injecting tool guidance", async t => {
   const { directory, received } = fixture(t, "reply(); finish()")
   const jpeg = Buffer.from([255, 216, 255, 217])
-  const runtime = new AgentRuntime({ providers, async callTool() { return { imageId: "image" } },
+  const runtime = new AgentRuntime({ providers,
     async toolImage(_, id) { assert.equal(id, "image"); return jpeg } })
   t.after(() => runtime.stop())
   const demo = runtime.create(directory, [agent()])
-  demo.act({ function: "createTool", args: { id: "preview", endpoint: "rootnet:preview",
+  demo.act({ function: "createTool", args: { id: "preview", execute: "async () => ({ imageId: 'image' })",
     description: "", input: {}, output: {} } })
   const action = demo.act({ function: "call", args: { tool: "@demo/tools/preview", input: {} } })
   await runtime.idle()

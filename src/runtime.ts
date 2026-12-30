@@ -1,12 +1,19 @@
 import { existsSync, readdirSync } from "node:fs"
 import { basename, join } from "node:path"
-import { z } from "zod"
+import { runTool } from "./sandbox.ts"
+import { loadSecrets, toolFetch, type Secrets } from "./secrets.ts"
 import { AgentProcess } from "./agent.ts"
-import { now, reactsToResult, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
+import { now, type Tool, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
 import { Stream, initialState, split } from "./stream.ts"
 import { TimeAgent, timeAddress, timePrefix } from "./time.ts"
 
 type Agent = AgentProcess
+type Scope = { signal: AbortSignal; depth: number; budget: { remaining: number } }
+export type Invocation = Scope & {
+  source: string
+  resolve: (value: Json) => void
+  reject: (error: unknown) => void
+}
 const assetTarget = /\/stream\[(\d+)\]\/asset$/
 
 // Nested looks must be visible to every reader along the path.
@@ -37,6 +44,8 @@ export class AgentRuntime {
   private readonly time = new TimeAgent()
   private readonly pending = new Set<Promise<void>>()
   private stopping = false
+  private readonly calls = new Map<AbortController, Agent>()
+  private readonly secrets = new Map<string, Secrets>()
 
   get running() { return !this.stopping }
 
@@ -45,6 +54,7 @@ export class AgentRuntime {
   async stop() {
     this.stopping = true
     this.time.stop()
+    for (const controller of this.calls.keys()) controller.abort()
     for (const agent of this.agents.values()) agent.interrupt()
     await this.idle()
   }
@@ -110,6 +120,7 @@ export class AgentRuntime {
     const address = (parent ? parent + "/" : "") + "@" + stream.first.content.id
     if (address === timeAddress) throw Error("@time is reserved by rootnet")
     if (this.agents.has(address)) throw Error("agent already open")
+    if (!parent) this.secrets.set(address, loadSecrets(directory))
     const agent = new AgentProcess(this, address, stream)
     this.agents.set(address, agent)
     for (const id of stream.metadata.subagents) {
@@ -210,6 +221,36 @@ export class AgentRuntime {
     const tool = owner.tools.find(t => owner.address + "/tools/" + t.id === target)
     if (!tool) throw Error("unknown tool")
     return tool
+  }
+
+  private async invoke(owner: Agent, tool: Tool, input: Json, source: string, parent?: Scope) {
+    if (!this.running || !owner.active) throw Error("tool unavailable")
+    if (this.calls.size >= 8) throw Error("too many active tools")
+    const depth = (parent?.depth ?? 0) + 1
+    if (depth > 4) throw Error("tool call depth exceeded")
+    const budget = parent?.budget ?? { remaining: 64 }
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, parent?.signal ?? AbortSignal.timeout(3_700_000)])
+    signal.throwIfAborted()
+    const secrets: Secrets = this.secrets.get(owner.address.split("/")[0]!) ?? new Map()
+    const env = [...secrets].filter(([, secret]) => secret.agents.includes(owner.address)).map(([name]) => name)
+    this.calls.set(controller, owner)
+    try {
+      return await runTool(tool, input, env, async (fn, args) => {
+        signal.throwIfAborted()
+        if (!this.running || !owner.active) throw Error("tool unavailable")
+        if (--budget.remaining < 0) throw Error("tool action limit exceeded")
+        if (fn === "fetch") return toolFetch(secrets, owner.address, args, signal)
+        if (!["look", "message", "emit", "call"].includes(fn)) throw Error("invalid tool action")
+        return new Promise<Json>((resolve, reject) => {
+          owner.act({ function: fn, args, reactToResult: false },
+            { source, signal, depth, budget, resolve, reject })
+        })
+      }, signal)
+    } finally {
+      controller.abort()
+      this.calls.delete(controller)
+    }
   }
 
   // Only a successful result of this agent's own authorized call can supply a preview.
@@ -381,9 +422,8 @@ export class AgentRuntime {
   }
 
   // Prepare validates before recording. The returned effect runs only after the append.
-  prepare(actor: Agent, a: Action, source: string): () => void | Promise<void> {
+  prepare(actor: Agent, a: Action, source: string, parent?: Scope): () => Json | void | Promise<Json> {
     const address = actor.address
-    const result = (value: Json) => actor.result(a.function, source, value, false, reactsToResult(a))
     switch (a.function) {
       case "updateModel":
         if (actor.type === "natural") throw Error("natural agent")
@@ -417,25 +457,22 @@ export class AgentRuntime {
         return () => {
           recipient.experience({ type: "observation", content: a.args.message,
             metadata: { timestamp: now(), function: "message", source, to: a.args.to, ...metadata } })
-          result("delivered")
+          return "delivered"
         }
       }
       case "look": {
         const target = this.lookup(actor, a.args.target)
         return () => {
-          if (target === null) return result(null)
+          if (target === null) return null
           const { resource } = split(target)
-          result(resource.startsWith("stream[") || resource === "attention"
-            ? { reference: target } : this.inspect(actor, target))
+          return resource.startsWith("stream[") || resource === "attention"
+            ? { reference: target } : this.inspect(actor, target)
         }
       }
       case "call": {
         const tool = this.toolFor(address, a.args.tool)
-        const call = this.adapters.callTool
-        if (!call) throw Error("missing tool adapter")
-        return async () => {
-          result(z.json().parse(await call(tool, a.args.input, address, a.args.tool)))
-        }
+        const owner = this.get(split(a.args.tool).owner)
+        return () => this.invoke(owner, tool, a.args.input, source, parent)
       }
       case "createSubagent": {
         const seed = initialState(a.args, address)
@@ -456,6 +493,7 @@ export class AgentRuntime {
           target.experience({ type: "observation", content: a.function,
             metadata: { timestamp: now(), function: a.function, source } })
           if (target.active) this.recheck(target)
+          else for (const [controller, owner] of this.calls) if (owner === target) controller.abort()
           this.time.schedule(this)
         }
       }

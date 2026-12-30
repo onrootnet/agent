@@ -9,7 +9,7 @@ const ai = (id: string) => creation({ type: "artificial", id, model: null })
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "rootnet-delegation-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const rt = new AgentRuntime({ async callTool(_, input, caller) { return { input, caller } } })
+  const rt = new AgentRuntime()
   const owner = rt.create(dir, [creation({ type: "natural", id: "me", model: null })])
   function child(parent: AgentProcess, id: string) {
     parent.act({ function: "createSubagent", args: [ai(id)] })
@@ -50,7 +50,7 @@ test("whole-stream look covers every look on the owner, not other agents or perm
   const { rt, owner, a, child } = fixture(t)
   const other = child(owner, "other")
   owner.act({ function: "updatePointer", args: { name: "start", selection: [0] } })
-  owner.act({ function: "createTool", args: { id: "check", endpoint: "local", description: "check", input: {}, output: {} } })
+  owner.act({ function: "createTool", args: { id: "check", execute: "async (self, input) => input", description: "check", input: {}, output: {} } })
   grant(owner, a, "look", "@me/stream")
   for (const suffix of ["", "/stream", "/stream[0]", "/attention", "/pointers/start", "/authority", "/tools",
     "/tools/check", "/subagents", "/subscriptions"]) {
@@ -148,7 +148,7 @@ test("implicit look, listen and message can be delegated across descendant branc
   const { owner, a, b, c, child, rt } = fixture(t)
   const other = child(a, "other")
   const event = other.address + "/events/ready", target = other.address + "/tools/check"
-  other.act({ function: "createTool", args: { id: "check", endpoint: "local", description: "check", input: {}, output: {} } })
+  other.act({ function: "createTool", args: { id: "check", execute: "async (self, input) => input", description: "check", input: {}, output: {} } })
   grant(a, b, "look", other.address)
   assert.equal(rt.lookup(b, other.address), other.address)
   grant(a, b, "listen", event)
@@ -172,7 +172,7 @@ test("implicit look, listen and message can be delegated across descendant branc
   grant(a, c, "call", target)
   c.act({ function: "call", args: { tool: target, input: 1 } })
   await rt.idle()
-  assert.deepEqual(last(c).content, { input: 1, caller: c.address })
+  assert.equal(last(c).content, 1)
 })
 
 test("intermediary revocation removes subscriptions only when the last path is lost", async t => {

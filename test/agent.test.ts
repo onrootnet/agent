@@ -17,13 +17,12 @@ const metadata = { timestamp: "2026-12-21T00:00:00Z" }
 function action(content: Action): Experience { return { type: "action", content, metadata } }
 function last(agent: AgentProcess) { return agent.stream.read(agent.stream.length - 1) }
 const silent = { streamModel: async function* () {} }
-const tool = { id: "computer", endpoint: "local", description: "a computer", input: {}, output: {} }
+const tool = { id: "computer", execute: "async (self, input) => input", description: "a computer", input: {}, output: {} }
 
 test("initial experiences project state without executing actions, then trigger one reaction", async t => {
   const requests: ModelRequest[] = []
   const rt = new AgentRuntime({
-    async *streamModel(request) { requests.push(request) },
-    async callTool() { assert.fail("replayed an action") }
+    async *streamModel(request) { requests.push(request) }
   })
   const dir = folder(t)
   const agent = rt.create(dir, [
@@ -223,27 +222,21 @@ test("credential-bearing provider diagnostics stay out of the stream", async t =
 })
 
 test("a launched tool survives interruption, its current definition is resolved by pointer", async t => {
-  const result = Promise.withResolvers<string>()
   const started = Promise.withResolvers<void>()
   const rt = new AgentRuntime({
     async *streamModel(request): AsyncGenerator<ModelOutput> {
       if (request.attention.length === 3) {
         yield { type: "action", action: { function: "call", args: { tool: "@π/tools/computer", input: null } } }
+        started.resolve()
       }
-    },
-    async callTool(def) {
-      assert.equal(def.endpoint, "remote")
-      started.resolve()
-      return result.promise
     }
   })
   const agent = rt.create(folder(t), [ai(), action({ function: "createTool", args: tool }),
-    action({ function: "updateTool", args: { index: 1, tool: { ...tool, endpoint: "remote" } } })])
+    action({ function: "updateTool", args: { ...tool, execute: "async () => 'ok'" } })])
   await started.promise
   agent.observe("other input")
-  result.resolve("ok")
   await rt.idle()
-  assert.deepEqual(agent.metadata.tools, [2])
+  assert.equal(agent.metadata.tools.computer, 2)
   const receipt = agent.resolve([[0, null]]).find(e => e.metadata.function === "call")!
   assert.equal(receipt.metadata.source, "@π/stream[4]")
   assert.equal(receipt.content, "ok")
@@ -273,7 +266,7 @@ test("messages, stream references and grants have independent effects", async t 
 })
 
 test("a model-less inbox receives direct messages and runs tools without reacting", async t => {
-  const runtime = new AgentRuntime({ ...silent, async callTool(_, input) { return input } })
+  const runtime = new AgentRuntime(silent)
   const owner = runtime.create(folder(t), [natural()])
   owner.act({ function: "createSubagent", args: [creation({ id: "inbox", type: "artificial", model: null })] })
   const inbox = runtime.get("@me/@inbox")
@@ -617,18 +610,20 @@ test("passive results never interrupt ongoing inference, including rejected and 
       await release.promise
       yield { type: "thoughtDelta", text: "finished" }
       yield { type: "thoughtEnd" }
-    },
-    async callTool() { throw Error("offline") }
+    }
   })
   const agent = runtime.create(folder(t), [ai()])
   const signal = await started.promise
   agent.act({ function: "look", args: { target: "@π", reactToResult: false } })
   agent.act({ function: "updatePointer", args: { selection: [100], name: "invalid" }, reactToResult: false })
   assert.equal(last(agent).metadata.failed, true)
-  agent.act({ function: "createTool", args: { id: "api", endpoint: "api", description: "", input: {}, output: {} } })
+  agent.act({ function: "createTool", args: { id: "api", execute: "async () => { throw Error('offline') }", description: "", input: {}, output: {} } })
   agent.act({ function: "call", args: { tool: "@π/tools/api", input: null }, reactToResult: false })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(last(agent).content, { error: "offline" })
+  for (let i = 0; i < 500 && last(agent).metadata.function !== "call"; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(last(agent).metadata.failed, true)
+  assert.match(JSON.stringify(last(agent).content), /offline/)
   assert(!signal.aborted)
   release.resolve()
   await runtime.idle()

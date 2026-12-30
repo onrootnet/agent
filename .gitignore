@@ -8,3 +8,4 @@ dist/
 @root/
 .runtime/
 .rootnet.json*
+.rootnet.secrets.json

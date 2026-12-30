@@ -29,8 +29,10 @@
     "prepack": "node scripts/build.mjs"
   },
   "dependencies": {
-    "zod": "4.6.7",
-    "sharp": "0.35.6"
+    "ajv-dist": "8.21.0",
+    "quickjs-emscripten": "0.32.0",
+    "sharp": "0.35.6",
+    "zod": "4.6.7"
   },
   "bundleDependencies": [
     "zod"

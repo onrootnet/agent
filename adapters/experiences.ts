@@ -14,7 +14,7 @@ const text = z.string()
 const index = z.int().nonnegative()
 const byIndex = z.strictObject({ index })
 const target = z.strictObject({ target: text })
-const tool = z.strictObject({ id: text, description: text, endpoint: text, input: json, output: json })
+const tool = z.strictObject({ id: text, description: text, execute: text, input: json, output: json })
 const range = z.array(index).length(2)
 const args = {
   updateAttention: z.array(z.union([index, text, z.array(index.nullable()).length(2)])).min(1),
@@ -31,8 +31,8 @@ const args = {
     .transform(({ revisitExperienceAt, ...rest }) => revisitExperienceAt === null ? rest : { ...rest, revisitExperienceAt }),
   unlisten: byIndex,
   createTool: tool,
-  updateTool: z.strictObject({ index, tool }),
-  deleteTool: byIndex,
+  updateTool: tool,
+  deleteTool: z.strictObject({ id: text }),
   call: z.strictObject({ tool: text, input: json }),
   createSubagent: json.describe("A JSON-encoded array of initial experiences."),
   retireSubagent: target,

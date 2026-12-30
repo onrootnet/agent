@@ -8,7 +8,7 @@ function emptyMetadata() {
     model: 0, attention: null as number | null, active: true,
     messageRedirect: null as number | null,
     authority: [] as number[], subscriptions: [] as number[],
-    tools: [] as number[], subagents: [] as string[], pointers: Object.create(null) as Record<string, number>
+    tools: Object.create(null) as Record<string, number>, subagents: [] as string[], pointers: Object.create(null) as Record<string, number>
   }
 }
 export type AgentMetadata = ReturnType<typeof emptyMetadata>
@@ -42,9 +42,9 @@ function updateMetadata(m: AgentMetadata, entry: Experience, index: number) {
     case "redirectMessages": m.messageRedirect = a.args.to === null ? null : index; break
     case "listen": m.subscriptions.push(index); break
     case "unlisten": m.subscriptions = m.subscriptions.filter(i => i !== a.args.index); break
-    case "createTool": m.tools.push(index); break
-    case "updateTool": m.tools = m.tools.map(i => i === a.args.index ? index : i); break
-    case "deleteTool": m.tools = m.tools.filter(i => i !== a.args.index); break
+    case "createTool":
+    case "updateTool": m.tools[a.args.id] = index; break
+    case "deleteTool": delete m.tools[a.args.id]; break
     case "createSubagent": m.subagents.push(creationSchema.parse(a.args[0]).content.id); break
   }
 }
@@ -83,8 +83,12 @@ export class Stream {
         const action = entry.content
         if (action.function === "listen") delete action.args.experience
         if (action.function === "create") action.function = "createSubagent"
-        if (["retire", "activate", "redirect", "addConditioning", "removeConditioning", "redactExperience"].includes(action.function) ||
-            (action.function === "createTool" && action.args.execute)) continue
+        // Retired endpoint definitions, synchronous callbacks and index-based
+        // mutations remain in history but cannot install executable code.
+        if (action.function === "createTool" && (entry.metadata.rejected || entry.metadata.failed ||
+            !/^\s*async\b/.test(action.args.execute ?? ""))) continue
+        if ((action.function === "updateTool" || action.function === "deleteTool") && "index" in action.args) continue
+        if (["retire", "activate", "redirect", "addConditioning", "removeConditioning", "redactExperience"].includes(action.function)) continue
       }
       updateMetadata(this.state, experienceSchema.parse(entry), index)
     }
@@ -173,7 +177,7 @@ function selectionAt(entry: Experience): Range[] {
 export function toolAt(entry: Experience): Tool {
   if (entry.type === "action") {
     if (entry.content.function === "createTool") return entry.content.args
-    if (entry.content.function === "updateTool") return entry.content.args.tool
+    if (entry.content.function === "updateTool") return entry.content.args
   }
   throw Error("invalid tool pointer")
 }
@@ -252,13 +256,12 @@ export function validateState(
       break
     }
     case "createTool":
-      if (m.tools.some(i => toolAt(read(i)).id === action.args.id)) throw Error("tool already exists")
+      if (Object.hasOwn(m.tools, action.args.id)) throw Error("tool already exists")
       break
     case "updateTool":
-      requireIndex(m.tools, action.args.index)
-      if (toolAt(read(action.args.index)).id !== action.args.tool.id) throw Error("tool id is immutable")
+    case "deleteTool":
+      if (!Object.hasOwn(m.tools, action.args.id)) throw Error("unknown tool")
       break
-    case "deleteTool": requireIndex(m.tools, action.args.index); break
   }
 }
 

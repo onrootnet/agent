@@ -1,7 +1,7 @@
 import { z } from "zod"
 
 const id = z.string().regex(/^[\p{L}\p{N}_-]+$/u)
-const agentAddress = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*$/u)
+export const agentAddress = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*$/u)
 const address = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*(?:\/[\p{L}\p{N}_/-]+(?:\[\d+(?:-\d+)?\])?)?$/u)
 const pointer = z.string().regex(/^[\p{L}_][\p{L}\p{N}_-]*$/u)
 const streamLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[(?:[\p{L}_][\p{L}\p{N}_-]*|-[1-9]\d*:?)\]$/u)
@@ -13,7 +13,7 @@ const openRange = z.tuple([index, z.null()])
 const object = z.record(z.string(), z.json())
 const model = z.strictObject({ provider: z.string().min(1), name: z.string().min(1), options: object.optional() })
 const tool = z.strictObject({
-  id, description: z.string(), endpoint: z.string().min(1), input: object, output: object
+  id, description: z.string(), execute: z.string().regex(/^\s*async\b/, "expected async JavaScript function source"), input: object, output: object
 })
 const grant = z.strictObject({
   to: address, permission: z.enum(["look", "message", "call", "listen"]), target: address
@@ -46,9 +46,9 @@ export const actionSchema = z.discriminatedUnion("function", [
   action("listen", subscription)
     .describe("Listen at an agent's /events/name, /events/function/start or /events/function/end. One-shot timers use @time/events/<unix seconds>. Delivery schedules a reaction. Use interrupt: true only to interrupt an ongoing reaction. revisitExperienceAt selects a local index."),
   action("unlisten", byIndex).describe("Use the listen action index."),
-  action("createTool", tool),
-  action("updateTool", z.strictObject({ index, tool })),
-  action("deleteTool", byIndex),
+  action("createTool", tool).describe("Define async (self, input) => result as JavaScript source. Use self.look, self.message, self.emit, self.call, self.env and fetch."),
+  action("updateTool", tool).describe("Replace the complete definition by id."),
+  action("deleteTool", z.strictObject({ id })),
   action("call", z.strictObject({ tool: address, input: z.json(), reactToResult }))
     .describe("Append /tools/name to the tool owner's address."),
   // Initial experiences are validated in order against the new agent's own stream.
@@ -144,7 +144,6 @@ export type Adapters = {
   providers?: Record<string, ModelAdapter>
   streamModel?: ModelAdapter
   assetName?: (entry: Experience) => string
-  callTool?: (tool: Tool, input: Json, caller: string, target: string) => Promise<Json>
   toolImage?: (tool: Tool, id: string, caller: string, target: string) => Promise<Buffer | undefined>
   onError?: (error: unknown, agent: string) => void
 }

@@ -31,8 +31,6 @@ an agent with `model: { provider: "demo", name: "example" }` uses that provider.
 
 for another strict structured output provider, import `responseFormat` from [adapters/experiences.ts](adapters/experiences.ts). call `const format = responseFormat(request.tools)`, send `format.outputSchema` to the provider and `yield* format.decode(answer)` with the completed JSON text. the shared decoder yields individual items in order.
 
-the cli resolves `rootnet:name` to `.runtime/tools/name.sock` inside the running tree. start the services separately. their code can live anywhere. the runtime never executes files from an agent directory. a service receives `POST /call` with `{caller, target, input}` as json. respond with a json value on success or `{error}` on failure. for results containing `imageId`, `POST /image` receives the same envelope with the id as input and returns a base64 jpeg string or null.
-
-a host can export `callTool(tool, input, caller, target)` to handle authorized calls. check that the target, caller and endpoint match the intended operation. tool arguments, results and errors can appear in streams.
+agents define [function tools](specification.md#function-tools) in their streams. tools run in a fresh sandbox with the owner’s permissions. to enable external requests, configure [secrets and trusted https origins](specification.md#secrets-and-external-services) outside the stream. treat tool code, inputs, results and errors as public.
 
 run `pnpm check`, `pnpm test` and `pnpm build` from this directory.
