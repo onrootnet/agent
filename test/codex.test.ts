@@ -160,6 +160,20 @@ test("text stays a thought, structured message arguments survive quotes and line
   assert.equal(me.stream.read(2).content,body)
 })
 
+test("codex keeps unicode line and paragraph separators inside JSON strings", async t => {
+  const text = "first\u2028second\u2029π"
+  const { directory } = fixture(t, `
+    notify("item/started", {item:{type:"userMessage",text:${JSON.stringify(text)}.repeat(10000)}})
+    reply(note(${JSON.stringify(text)}))
+    finish()
+  `)
+  const runtime = new AgentRuntime({ providers: { codex: streamCodex } })
+  t.after(() => runtime.stop())
+  const demo = runtime.create(directory, [agent()])
+  await runtime.idle()
+  assert.equal(demo.stream.read(2).content, text)
+})
+
 test("ordered calls support arrays, objects and nested rootnet tool inputs", async t => {
   const { directory } = fixture(t, `
     reply(action("updateAttention",[[0,null]]), note("remember"),
@@ -244,6 +258,7 @@ for (const [name, code, error] of [
   ["failed turn", 'reply(note("discard")); notify("turn/completed",{turn:{id:turnId,status:"failed"}})', "turn failed"],
   ["no answer", "finish()", "missing codex response"],
   ["two answers", "reply(); reply(); finish()", "expected one codex response"],
+  ["malformed packet", 'console.log("secret"); reply(); finish()', "invalid codex protocol response"],
   ["not JSON", 'item("agentMessage","secret"); finish()', "invalid response JSON"],
   ["bad envelope", 'item("agentMessage", JSON.stringify({experiences:[note("discard")],extra:true})); finish()', "invalid response envelope"]
 ] as const) {

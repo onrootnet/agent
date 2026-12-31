@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { accessSync, constants, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, join, resolve } from "node:path"
-import { createInterface } from "node:readline"
+import type { Readable } from "node:stream"
 import { z } from "zod"
 import { responseFormat } from "./experiences.ts"
 import { assetImages, imageName } from "./assets.ts"
@@ -31,6 +31,22 @@ function environment() {
   return env
 }
 
+// JSONL uses LF. Node's readline also splits on U+2028 and U+2029, which
+// are valid characters inside JSON strings, including echoed user input.
+async function* protocolLines(stdout: Readable): AsyncGenerator<string> {
+  let pending = ""
+  for await (const chunk of stdout.setEncoding("utf8")) {
+    let start = 0
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      yield pending + chunk.slice(start, end)
+      pending = ""
+      start = end + 1
+    }
+    pending += chunk.slice(start)
+  }
+  if (pending) yield pending
+}
+
 // Each reaction gets a fresh isolated app-server thread. No MCP servers,
 // built-in tools, local environment or previous thread history are inherited.
 export type CodexRequest = ModelRequest & { images?: { index: number; jpeg: Buffer }[] }
@@ -47,7 +63,6 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
   const format = "checkOnly" in request ? undefined : responseFormat(request.tools)
   const child = spawn(executable, args, { cwd, env: environment(), stdio: ["pipe", "pipe", "pipe"] })
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()))
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   let killTimer: NodeJS.Timeout | undefined
   function stop() {
     if (killTimer || child.exitCode !== null || child.signalCode !== null) return
@@ -67,7 +82,7 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
   try {
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "rootnet", version: "0.1.0" },
       capabilities: { experimentalApi: true, requestAttestation: false } } })
-    for await (const line of lines) {
+    for await (const line of protocolLines(child.stdout)) {
       signal.throwIfAborted()
       let packet
       try { packet = JSON.parse(line) } catch { throw Error("invalid codex protocol response") }
