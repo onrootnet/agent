@@ -1,7 +1,7 @@
 import { actionSchema, decodeCall, modelTools, now, reactsToResult, type Experience, type IndexedExperience,
   type Json, type ModelOutput, type ModelRequest, type Range, type ToolContext } from "./schema.ts"
 import { Stream, lineAddress, toolAt, validateState } from "./stream.ts"
-import type { AgentRuntime, Invocation, Resolution } from "./runtime.ts"
+import type { AgentRuntime, Resolution } from "./runtime.ts"
 
 type Draft = { text: string; timestamp: string; index: number }
 
@@ -86,11 +86,10 @@ export class AgentProcess {
       metadata: { timestamp: now(), function: fn, source, ...(failed && { failed: true }) } }, react ? "interrupt" : "passive")
   }
 
-  act(input: unknown, invocation?: Invocation): number {
+  act(input: unknown): number {
     if (!this.active) throw Error("agent is retired")
     const parsed = actionSchema.safeParse(input)
     if (!parsed.success) {
-      if (invocation) throw Error("invalid tool action")
       const issue = parsed.error.issues[0]!
       const index = this.experience({ type: "observation",
         content: { error: "invalid action at " + issue.path.join(".") + " (" + issue.message + ")" },
@@ -101,18 +100,17 @@ export class AgentProcess {
     const fn = a.function
     const source = lineAddress(this.address, this.stream.length)
     this.runtime.publish(this, fn + "/start")
-    const metadata = { timestamp: now(), ...(invocation && { source: invocation.source }) }
+    const metadata = { timestamp: now() }
     const fail = (error: unknown) => {
       this.result(fn, source, { error: error instanceof Error ? error.message : String(error) },
         true, reactsToResult(a))
-      invocation?.reject(error)
       this.runtime.publish(this, fn + "/end", { failed: true })
     }
 
     let execute: ReturnType<AgentRuntime["prepare"]>
     try {
       validateState(a, this.address, this.metadata, this.stream.length, i => this.stream.read(i))
-      execute = this.runtime.prepare(this, a, source, invocation)
+      execute = this.runtime.prepare(this, a, source)
     } catch (error) {
       const index = this.experience({ type: "action", content: a, metadata: { ...metadata, rejected: true } })
       fail(error)
@@ -122,17 +120,6 @@ export class AgentProcess {
     const index = this.experience({ type: "action", content: a, metadata })
     const finish = (value: Json | void) => {
       if (value !== undefined) this.result(fn, source, value, false, reactsToResult(a))
-      if (invocation) {
-        try {
-          if (fn === "look" && value && typeof value === "object" &&
-              "reference" in value && typeof value.reference === "string") {
-            value = this.runtime.inspect(this, value.reference, {
-              readers: [], path: [], budget: { bytes: 8 * 1024 * 1024 }
-            })
-          }
-          invocation.resolve(value ?? null)
-        } catch (error) { invocation.reject(error) }
-      }
       this.runtime.publish(this, fn + "/end")
     }
     try {

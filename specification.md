@@ -18,7 +18,7 @@ attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named po
 
 `/pointers/work` returns the unexpanded definition `["plan",8]`. `/stream[work]` freezes the selection as `/stream[3-5,2,8]`. moving `plan` later changes attention but not that reference.
 
-`look` records a result in the caller’s stream. an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners.
+a direct `look` records a result in the caller’s stream. an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners.
 
 `/stream[4]`, `/stream[4-9]` and `/attention` produce references. `/stream[-1]`, `/stream[-10:]` and `/stream[plan]` freeze their indices before the look is appended. a missing pointer returns null. `/attention` follows the current selection. nested resolution checks access for each reader, limits size and depth, and stops cycles. `/stream[4]/asset` requires stream access and a host asset adapter.
 
@@ -46,7 +46,7 @@ an agent can grant access to its own resources or delegate its access to descend
 
 `message` requires an active intended recipient and the sender’s permission to message it. each redirect requires an active destination and the redirecting agent’s permission to message it. setting a redirect checks the entire chain for these requirements and cycles, ignoring exceptions. delivery follows redirects until an `except` lists the original sender or no redirect remains. if a hop fails these checks, delivery goes directly to the intended recipient without changing the redirects. a delivery error is not retried.
 
-only the final recipient gets the message observation. `metadata.source` points to the original action and `metadata.to` names the intended recipient. redirected deliveries include `metadata.via` listing redirecting addresses in order. only fallback deliveries include `metadata.redirectFailed: true`, with no `via`. the sender gets one `delivered` result on success.
+only the final recipient gets the message observation. `metadata.source` points to the original action and `metadata.to` names the intended recipient. redirected deliveries include `metadata.via` listing redirecting addresses in order. only fallback deliveries include `metadata.redirectFailed: true`, with no `via`. a direct `message` gives the sender one `delivered` result on success.
 
 `emit` sends a custom event. `listen` subscribes to `@agent/events/name`, a function boundary (`@agent/events/function/start` or `@agent/events/function/end`) or a one-shot timer (`@time/events/<unix seconds>`). delivery records an observation immediately and schedules a reaction without interrupting the current one unless `interrupt: true`. `revisitExperienceAt` optionally names an existing index in the listener’s stream to resolve with the observation.
 
@@ -71,11 +71,13 @@ only the final recipient gets the message observation. `metadata.source` points 
 }
 ```
 
-`call({tool: "@owner/tools/name", input})` requires call access and an active owner. the caller receives the json result or a failure. each invocation runs the selected definition in a fresh QuickJS sandbox. `execute` is a javascript function expression beginning with `async`, called as `(self, input)`. no host files, modules, process environment or network are available except through the interfaces below.
+`call({tool: "@owner/tools/name", input})` requires call access and an active owner. the caller’s stream records only the top-level `call` action and its final json result or failure. each invocation runs the selected definition in a fresh QuickJS sandbox. `execute` is a javascript function expression beginning with `async`, called as `(self, input)`. no host files, modules, process environment or network are available except through the interfaces below.
 
 `input` and `output` are json schema objects (draft-07 by default; set `$schema` to `https://json-schema.org/draft/2020-12/schema` for 2020-12). both compile at invocation before any effects. no external loading, asynchronous schemas or format checks. invalid input prevents execution. invalid output or an uncaught exception fails the call without undoing effects.
 
-`self` acts as the tool owner, not the caller. `await self.look({target})` returns resolved data (including `{length}` for `/stream`), `self.message({to, message})` resolves to `"delivered"`, `self.emit({event, payload})` to null and `self.call({tool, input})` to the nested result. failures reject. each action uses current owner permissions and is recorded in the owner’s stream with `metadata.source` pointing to the invoking call. its result, if any, is passive and points to that action. recipients and subscribers react normally.
+`self` acts as the tool owner, not the caller. `await self.look({target})` returns resolved data (including `{length}` for `/stream`), `self.message({to, message})` resolves to `"delivered"`, `self.emit({event, payload})` to null and `self.call({tool, input})` to the nested result. each request uses current owner permissions. failures reject and can be caught. internal requests, including nested calls, produce no action or result entries and no function boundary events.
+
+messages and explicit events still reach recipients normally. for tool deliveries, `metadata.source` points to the original top-level `call`, even across owners. `metadata.from` names the executing tool owner for messages, including after redirects. `metadata.event` gives the full event address for events.
 
 await all required work. settlement discards queued work and cancels outstanding requests where possible. interruption of a model reaction does not cancel a launched tool. retiring the owner or stopping the runtime aborts its invocations.
 

@@ -72,6 +72,8 @@ const metadata = z.strictObject({
   timestamp,
   function: z.string().optional(),
   source: address.optional(),
+  from: agentAddress.optional(),
+  event: address.optional(),
   to: address.optional(),
   via: z.array(agentAddress).optional(),
   redirectFailed: z.literal(true).optional(),

@@ -3,17 +3,12 @@ import { basename, join } from "node:path"
 import { runTool } from "./sandbox.ts"
 import { loadSecrets, toolFetch, type Secrets } from "./secrets.ts"
 import { AgentProcess } from "./agent.ts"
-import { now, type Tool, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
+import { actionSchema, now, type Tool, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
 import { Stream, initialState, split } from "./stream.ts"
 import { TimeAgent, timeAddress, timePrefix } from "./time.ts"
 
 type Agent = AgentProcess
 type Scope = { signal: AbortSignal; depth: number; budget: { remaining: number } }
-export type Invocation = Scope & {
-  source: string
-  resolve: (value: Json) => void
-  reject: (error: unknown) => void
-}
 const assetTarget = /\/stream\[(\d+)\]\/asset$/
 
 // Nested looks must be visible to every reader along the path.
@@ -242,10 +237,11 @@ export class AgentRuntime {
         if (--budget.remaining < 0) throw Error("tool action limit exceeded")
         if (fn === "fetch") return toolFetch(secrets, owner.address, args, signal)
         if (!["look", "message", "emit", "call"].includes(fn)) throw Error("invalid tool action")
-        return new Promise<Json>((resolve, reject) => {
-          owner.act({ function: fn, args, reactToResult: false },
-            { source, signal, depth, budget, resolve, reject })
-        })
+        // Reuse validation and effects, but keep internal requests off the action stream.
+        const parsed = actionSchema.safeParse({ function: fn, args })
+        if (!parsed.success) throw Error("invalid tool action")
+        const execute = this.prepare(owner, parsed.data, source, { signal, depth, budget })
+        return (await execute()) ?? null
       }, signal)
     } finally {
       controller.abort()
@@ -356,7 +352,7 @@ export class AgentRuntime {
     }
   }
 
-  publish(agent: Agent, name: string, payload: Json = null) {
+  publish(agent: Agent, name: string, payload: Json = null, callSource?: string) {
     const event = agent.address + "/events/" + name
     for (const listener of this.agents.values()) {
       if (!listener.active) continue
@@ -367,7 +363,8 @@ export class AgentRuntime {
               !this.allowed(listener.address, agent, "listen", event)) return
           listener.experience({
             type: "observation", content: payload,
-            metadata: { timestamp: now(), function: "emit", source: event, revisit: sub.revisitExperienceAt }
+            metadata: { timestamp: now(), function: "emit", revisit: sub.revisitExperienceAt,
+              ...(callSource ? { source: callSource, event } : { source: event }) }
           }, sub.interrupt ? "interrupt" : "schedule")
         }))
       }
@@ -421,7 +418,7 @@ export class AgentRuntime {
     return owner.address + "/stream[" + parts.join(",") + "]"
   }
 
-  // Prepare validates before recording. The returned effect runs only after the append.
+  // Direct actions run the effect after recording; tool requests run it immediately.
   prepare(actor: Agent, a: Action, source: string, parent?: Scope): () => Json | void | Promise<Json> {
     const address = actor.address
     switch (a.function) {
@@ -447,7 +444,7 @@ export class AgentRuntime {
         }
         break
       case "emit":
-        return () => this.publish(actor, a.args.event, a.args.payload)
+        return () => this.publish(actor, a.args.event, a.args.payload, parent ? source : undefined)
       case "redirectMessages":
         this.checkRedirect(address, a.args.to)
         break
@@ -456,7 +453,8 @@ export class AgentRuntime {
         const { recipient, metadata } = this.messageRoute(address, a.args.to, address)
         return () => {
           recipient.experience({ type: "observation", content: a.args.message,
-            metadata: { timestamp: now(), function: "message", source, to: a.args.to, ...metadata } })
+            metadata: { timestamp: now(), function: "message", source, to: a.args.to,
+              ...(parent && { from: address }), ...metadata } })
           return "delivered"
         }
       }
@@ -464,6 +462,9 @@ export class AgentRuntime {
         const target = this.lookup(actor, a.args.target)
         return () => {
           if (target === null) return null
+          if (parent) return this.inspect(actor, target, {
+            readers: [], path: [], budget: { bytes: 8 * 1024 * 1024 }
+          })
           const { resource } = split(target)
           return resource.startsWith("stream[") || resource === "attention"
             ? { reference: target } : this.inspect(actor, target)
