@@ -37,6 +37,7 @@ export class AgentProcess {
   get metadata() { return this.stream.metadata }
 
   get active() { return this.metadata.active }
+  get reacting() { return this.current !== undefined }
 
   get model() {
     const i = this.metadata.model

@@ -4,6 +4,8 @@ each line in `stream/lines.jsonl` is a thought, action or observation with conte
 
 streams are append-only. to correct a saved experience, append a new one. historical `editExperience` actions are readable but cannot be submitted or used in new seeds. old streams already contain the saved content; replay neither reapplies edits nor rewrites the file.
 
+`GET /api/tree` returns the natural agent and its descendants, including retired agents, without recording experiences. each entry gives `address`, `active`, `reacting` (a reaction is in progress) and `failed` (the last completed reaction failed).
+
 `POST /api/thought` accepts an optional `expectedIndex` query parameter. if the next index differs, the host returns 409 without appending.
 
 attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries.

@@ -44,6 +44,12 @@ export async function serve(directory: string, port: number, adapters: Adapters)
     if (req.headers.authorization !== "Bearer " + token) return json(401, { error: "unauthorized" })
     try {
       const url = new URL(req.url!, "http://" + host)
+      if (req.method === "GET" && url.pathname === "/api/tree") {
+        return json(200, runtime.list()
+          .filter(a => a === agent || a.address.startsWith(agent.address + "/@"))
+          .map(a => ({ address: a.address, active: a.active, reacting: a.reacting,
+            failed: a.metadata.lastReactionFailed })))
+      }
       if (req.method === "GET" && url.pathname === "/api/session") {
         return json(200, { address: agent.address, type: agent.type, active: agent.active,
           subagents: runtime.inspect(agent, agent.address + "/subagents"),

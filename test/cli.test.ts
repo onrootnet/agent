@@ -141,3 +141,49 @@ test("browser reads check current grants without recording actions or results", 
   assert.equal(me.stream.length, 1)
   assert.equal(other.stream.length, 3)
 })
+
+test("tree reads report live reactions and replayed failures only within the natural agent's tree", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "rootnet-tree-"))
+  const root = join(cwd, "@root")
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const setup = new AgentRuntime({
+    onError() {},
+    async *streamModel() { throw Error("provider unavailable") }
+  })
+  const me = setup.create(join(root, "@me"), [creation({ id: "me", type: "natural", model: null })])
+  setup.create(join(root, "@me2"), [creation({ id: "me2", type: "artificial", model: null })])
+  me.act({ function: "createSubagent", args: [
+    creation({ id: "a", type: "artificial", model: { provider: "mock", name: "demo" } })
+  ] })
+  await setup.idle()
+  const child = setup.get("@me/@a")
+  child.act({ function: "createSubagent", args: [creation({ id: "b", type: "artificial", model: null })] })
+  child.act({ function: "retireSubagent", args: { target: "@me/@a/@b" } })
+  await setup.stop()
+
+  const gate = Promise.withResolvers<void>()
+  const host = await serve(root, 0, { async *streamModel() { await gate.promise } })
+  t.after(async () => { gate.resolve(); await host.close() })
+  const { origin, hash } = new URL(host.url)
+  const url = origin + "/api/tree"
+  const headers = { authorization: "Bearer " + hash.slice(1) }
+  const tree = async () => (await fetch(url, { headers })).json()
+  const lengths = () => host.agents.map(a => a.stream.length)
+  const before = lengths()
+  assert.equal((await fetch(url)).status, 401)
+  const expected = [
+    { address: "@me", active: true, reacting: false, failed: false },
+    { address: "@me/@a", active: true, reacting: false, failed: true },
+    { address: "@me/@a/@b", active: false, reacting: false, failed: false }
+  ]
+  assert.deepEqual(await tree(), expected)
+  assert.deepEqual(lengths(), before)
+  const live = host.agents.find(a => a.address === child.address)!
+  live.observe("retry")
+  expected[1]!.reacting = true
+  assert.deepEqual(await tree(), expected)
+  gate.resolve()
+  expected[1]!.reacting = false
+  expected[1]!.failed = false
+  assert.deepEqual(await tree(), expected)
+})
