@@ -24,7 +24,7 @@ a direct `look` records a result in the caller’s stream. an agent address give
 
 an active agent with a model reacts on creation and on reactive observations. reactive observations received before the next reaction starts share that reaction. `updateModel` replaces the model or sets it to null. the runtime writes a `react` action when a reaction starts. the input ends immediately before this marker. `react` is reserved for the runtime.
 
-the adapter receives the selected model, resolved attention and function schemas. codex requests one structured response with no native tools. the shared response format allows zero or more thoughts and actions in order. only the runtime supplies observations, metadata and reaction markers.
+the adapter receives the selected model, resolved attention and function schemas. schemas define valid output. only field formats not expressed structurally have descriptions. all rootnet guidance on judgment belongs in attention. codex requests one structured response with no native tools. the shared response format allows zero or more thoughts and actions in order. only the runtime supplies observations, metadata and reaction markers.
 
 ```json
 {"experiences":[{"type":"thought","content":"the totals disagree."},{"type":"action","content":{"function":"look","args":{"target":"@me/stream[4]"},"reactToResult":true}}]}

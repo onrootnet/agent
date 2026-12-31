@@ -80,7 +80,7 @@ test("codex receives a closed experiences schema, no native tools and only agent
   assert.deepEqual(thread.environments, [])
   assert.equal(thread.model, "example")
   assert.equal(turn.effort, "high")
-  const { attention } = demo.buildRequest(4)
+  const { attention, tools } = demo.buildRequest(4)
   assert.equal(thread.baseInstructions, "")
   assert.equal(thread.developerInstructions, "")
   assert.equal(turn.input.length, 1)
@@ -93,15 +93,43 @@ test("codex receives a closed experiences schema, no native tools and only agent
   assert.deepEqual(variants.map((v: any) => v.properties.type.enum[0]), ["thought", "action"])
   assert.deepEqual(variants[1].properties.content.anyOf.map((v: any) => v.properties.function.enum[0]),
     actionSchema.options.map(t => t.shape.function.value))
-  function check(value: any) {
+  const descriptions: [string, string][] = []
+  function check(value: any, path = "") {
     if (!value || typeof value !== "object") return
     if (value.type === "object") {
       assert.equal(value.additionalProperties, false)
       assert.deepEqual(value.required, Object.keys(value.properties))
     }
-    for (const field of Object.values(value)) check(field)
+    path = value.properties?.function?.enum?.[0] ?? path
+    if (typeof value.description === "string") descriptions.push([path, value.description])
+    for (const [key, field] of Object.entries(value)) {
+      const wrapper = Array.isArray(value) || key === "properties" || key === "anyOf"
+      check(field, wrapper ? path : path + "." + key)
+    }
   }
   check(schema)
+  const json = "A JSON-encoded value, including quotes for a string."
+  const selection = "Ordered indices, pointer names and inclusive [start, end] ranges."
+  const execute = "JavaScript function source: async (self, input) => result."
+  assert.deepEqual(descriptions, [
+    ["updateAttention.args", selection + " Exactly one [start, null] range, last."],
+    ["updateModel.args.options", json],
+    ["revoke.args.index", "Index of the grant action."],
+    ["updatePointer.args.selection", selection],
+    ["look.args.target", "Agent address optionally followed by /stream, /stream[4], /stream[2-5], /stream[-1], /stream[-10:], /stream[name], /stream[4]/asset, /attention, /pointers/name, /authority, /tools, /tools/name, /subagents, /subscriptions or /messageRedirect."],
+    ["emit.args.payload", json],
+    ["listen.args.event", "@agent/events/name, @agent/events/function/start, @agent/events/function/end or @time/events/<unix seconds>."],
+    ["listen.args.revisitExperienceAt", "Index in the listener’s stream."],
+    ["unlisten.args.index", "Index of the listen action."],
+    ["createTool.args.execute", execute], ["createTool.args.input", json], ["createTool.args.output", json],
+    ["updateTool.args.execute", execute], ["updateTool.args.input", json], ["updateTool.args.output", json],
+    ["call.args.tool", "@owner/tools/name"], ["call.args.input", json],
+    ["createSubagent.args", 'JSON-encoded array of initial experiences with ISO 8601 timestamps. First: {type: "observation", content: {id, type: "artificial", model: null or {provider, name, options?}}, metadata: {function: "create", timestamp}}.']
+  ])
+  for (const tool of tools) {
+    assert.equal(tool.description, "")
+    assert.doesNotMatch(JSON.stringify(tool.inputSchema), /"description":"/)
+  }
   assert.equal(demo.stream.length, 6)
   assert.partialDeepStrictEqual(demo.stream.read(5).content, { contextUsed: 125, contextWindow: 4096 })
 })

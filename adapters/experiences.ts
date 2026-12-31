@@ -12,38 +12,48 @@ const json = z.string().transform((text, ctx): unknown => {
 }).describe("A JSON-encoded value, including quotes for a string.")
 const text = z.string()
 const index = z.int().nonnegative()
-const byIndex = z.strictObject({ index })
 const target = z.strictObject({ target: text })
-const tool = z.strictObject({ id: text, description: text, execute: text, input: json, output: json })
+const tool = z.strictObject({
+  id: text, description: text, execute: text.describe("JavaScript function source: async (self, input) => result."),
+  input: json, output: json
+})
 const range = z.array(index).length(2)
+const selection = "Ordered indices, pointer names and inclusive [start, end] ranges."
 const args = {
-  updateAttention: z.array(z.union([index, text, z.array(index.nullable()).length(2)])).min(1),
-  updatePointer: z.strictObject({ name: text, selection: z.array(z.union([index, text, range])).min(1).nullable() }),
+  updateAttention: z.array(z.union([index, text, z.array(index.nullable()).length(2)])).min(1)
+    .describe(selection + " Exactly one [start, null] range, last."),
+  updatePointer: z.strictObject({ name: text, selection: z.array(z.union([index, text, range])).min(1).nullable().describe(selection) }),
   updateModel: z.strictObject({ provider: text, name: text, options: json.nullable() })
     .transform(({ options, ...model }) => options === null ? model : { ...model, options }).nullable(),
   grant: z.strictObject({ to: text, permission: z.enum(["look", "message", "call", "listen"]), target: text }),
-  revoke: byIndex,
-  look: target,
+  revoke: z.strictObject({ index: index.describe("Index of the grant action.") }),
+  look: z.strictObject({
+    target: text.describe("Agent address optionally followed by /stream, /stream[4], /stream[2-5], /stream[-1], /stream[-10:], /stream[name], /stream[4]/asset, /attention, /pointers/name, /authority, /tools, /tools/name, /subagents, /subscriptions or /messageRedirect.")
+  }),
   message: z.strictObject({ to: text, message: text }),
   redirectMessages: z.strictObject({ to: text.nullable(), except: z.array(text) }),
   emit: z.strictObject({ event: text, payload: json }),
-  listen: z.strictObject({ event: text, revisitExperienceAt: index.nullable(), interrupt: z.boolean() })
+  listen: z.strictObject({
+    event: text.describe("@agent/events/name, @agent/events/function/start, @agent/events/function/end or @time/events/<unix seconds>."),
+    revisitExperienceAt: index.nullable().describe("Index in the listener’s stream."),
+    interrupt: z.boolean()
+  })
     .transform(({ revisitExperienceAt, ...rest }) => revisitExperienceAt === null ? rest : { ...rest, revisitExperienceAt }),
-  unlisten: byIndex,
+  unlisten: z.strictObject({ index: index.describe("Index of the listen action.") }),
   createTool: tool,
   updateTool: tool,
   deleteTool: z.strictObject({ id: text }),
-  call: z.strictObject({ tool: text, input: json }),
-  createSubagent: json.describe("A JSON-encoded array of initial experiences."),
+  call: z.strictObject({ tool: text.describe("@owner/tools/name"), input: json }),
+  createSubagent: json.describe('JSON-encoded array of initial experiences with ISO 8601 timestamps. First: {type: "observation", content: {id, type: "artificial", model: null or {provider, name, options?}}, metadata: {function: "create", timestamp}}.'),
   retireSubagent: target,
   activateSubagent: target
 } satisfies Record<Action["function"], z.ZodType>
 
 export function responseFormat(tools: ModelRequest["tools"]) {
-  const [first, ...rest] = tools.map(({ name, description }) => z.strictObject({
+  const [first, ...rest] = tools.map(({ name }) => z.strictObject({
     function: z.enum([name]), args: args[name as Action["function"]],
-    reactToResult: z.boolean().describe("Use true unless the result should be passive.")
-  }).describe(description))
+    reactToResult: z.boolean()
+  }))
   if (!first) throw Error("missing action definitions")
   const item = z.discriminatedUnion("type", [
     z.strictObject({ type: z.enum(["thought"]), content: text }),

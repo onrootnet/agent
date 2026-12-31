@@ -19,7 +19,7 @@ const grant = z.strictObject({
   to: address, permission: z.enum(["look", "message", "call", "listen"]), target: address
 })
 const subscription = z.strictObject({ event: address, revisitExperienceAt: index.optional(), interrupt: z.boolean().optional() })
-const reactToResult = z.boolean().optional().describe("An action result triggers a new reaction unless false.")
+const reactToResult = z.boolean().optional()
 
 function action<const K extends string, T extends z.ZodType>(name: K, args: T) {
   return z.strictObject({ function: z.literal(name), args, reactToResult })
@@ -29,31 +29,23 @@ const byIndex = z.strictObject({ index })
 const target = z.strictObject({ target: address })
 
 export const actionSchema = z.discriminatedUnion("function", [
-  action("updateAttention", z.array(z.union([range, pointer, openRange])).min(1))
-    .describe("Ordered indices, pointer names, and inclusive ranges. End with one [start, null] range."),
+  action("updateAttention", z.array(z.union([range, pointer, openRange])).min(1)),
   action("updateModel", model.nullable()),
-  action("grant", grant).describe("Grant access to your own resources, or delegate access you have to a descendant. Delegated access lasts only while you have it."),
-  action("revoke", byIndex).describe("Use the original grant index."),
-  action("updatePointer", z.strictObject({ name: pointer, selection: selection.nullable() }))
-    .describe("Name an ordered selection of indices, inclusive ranges and other pointers. Use null to delete an unused name."),
-  action("look", z.strictObject({ target: z.union([address, streamLookup, assetLookup]), reactToResult }))
-    .describe("Read an agent or its /stream, /attention, /pointers/name, /authority, /tools, /subagents, /subscriptions or /messageRedirect. Stream selectors include [2-5], [-1], [-10:], [name] and [42]/asset. References resolve with current access."),
-  action("message", z.strictObject({ to: address, message: z.string(), reactToResult }))
-    .describe("Send a message to an agent, following its message redirects."),
-  action("redirectMessages", z.strictObject({ to: agentAddress.nullable(), except: z.array(agentAddress).optional() }))
-    .describe("Redirect incoming messages except those from the listed original senders. Use [] for no exceptions and null as the destination to clear."),
+  action("grant", grant),
+  action("revoke", byIndex),
+  action("updatePointer", z.strictObject({ name: pointer, selection: selection.nullable() })),
+  action("look", z.strictObject({ target: z.union([address, streamLookup, assetLookup]), reactToResult })),
+  action("message", z.strictObject({ to: address, message: z.string(), reactToResult })),
+  action("redirectMessages", z.strictObject({ to: agentAddress.nullable(), except: z.array(agentAddress).optional() })),
   action("emit", z.strictObject({ event: id, payload: z.json() })),
-  action("listen", subscription)
-    .describe("Listen at an agent's /events/name, /events/function/start or /events/function/end. One-shot timers use @time/events/<unix seconds>. Delivery schedules a reaction. Use interrupt: true only to interrupt an ongoing reaction. revisitExperienceAt selects a local index."),
-  action("unlisten", byIndex).describe("Use the listen action index."),
-  action("createTool", tool).describe("Define async (self, input) => result as JavaScript source. Use self.look, self.message, self.emit, self.call, self.env and fetch."),
-  action("updateTool", tool).describe("Replace the complete definition by id."),
+  action("listen", subscription),
+  action("unlisten", byIndex),
+  action("createTool", tool),
+  action("updateTool", tool),
   action("deleteTool", z.strictObject({ id })),
-  action("call", z.strictObject({ tool: address, input: z.json(), reactToResult }))
-    .describe("Append /tools/name to the tool owner's address."),
+  action("call", z.strictObject({ tool: address, input: z.json(), reactToResult })),
   // Initial experiences are validated in order against the new agent's own stream.
-  action("createSubagent", z.array(z.json()).min(1))
-    .describe('Supply initial experiences. The first is an observation with content {id, type: "artificial", model: null or {provider, name}} and metadata {function: "create", timestamp}. Use an ISO 8601 timestamp. Initial actions set up the subagent without running external effects.'),
+  action("createSubagent", z.array(z.json()).min(1)),
   action("retireSubagent", target),
   action("activateSubagent", target),
 ])
@@ -165,7 +157,7 @@ const functions = actionSchema.options.map(action => {
   const flat = args instanceof z.ZodObject
   const params = flat ? args.extend({ reactToResult }) : z.strictObject({ args, reactToResult })
   const { $schema, ...inputSchema } = z.toJSONSchema(params)
-  const spec = { name, description: action.description ?? "rootnet action " + name, inputSchema }
+  const spec = { name, description: "", inputSchema }
   return { spec, flat, params }
 })
 
