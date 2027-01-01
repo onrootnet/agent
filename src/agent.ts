@@ -88,7 +88,7 @@ export class AgentProcess {
       metadata: { timestamp: now(), function: fn, source, ...receipt, ...(failed && { failed: true }) } }, react ? "interrupt" : "passive")
   }
 
-  act(input: unknown): number {
+  act(input: unknown, scope?: "connection"): number {
     if (!this.active) throw Error("agent is retired")
     const parsed = actionSchema.safeParse(input)
     if (!parsed.success) {
@@ -102,7 +102,7 @@ export class AgentProcess {
     const fn = a.function
     const source = lineAddress(this.address, this.stream.length)
     this.runtime.publish(this, fn + "/start")
-    const metadata = { timestamp: now() }
+    const metadata = { timestamp: now(), ...(fn === "listen" && scope === "connection" && { temporary: true as const }) }
     const fail = (error: unknown) => {
       this.result(fn, source, { error: error instanceof Error ? error.message : String(error) },
         true, reactsToResult(a))

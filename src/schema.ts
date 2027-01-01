@@ -75,6 +75,7 @@ const metadata = z.strictObject({
   failed: z.literal(true).optional(),
   revisit: index.optional(),
   subscription: index.optional(),
+  temporary: z.literal(true).optional(),
   redacted: z.literal(true).optional(),
   author: z.string().optional(),
   reaction: z.string().optional(),

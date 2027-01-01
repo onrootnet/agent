@@ -5,7 +5,7 @@ import { timePrefix, timeAddress, timeOf } from "./time.ts"
 
 function emptyMetadata() {
   return {
-    model: 0, attention: null as number | null, active: true, lastReactionFailed: false,
+    model: 0, attention: null as number | null, active: true,
     messageRedirect: null as number | null,
     authority: [] as number[], subscriptions: [] as number[],
     tools: Object.create(null) as Record<string, number>, subagents: [] as string[], pointers: Object.create(null) as Record<string, number>
@@ -15,10 +15,6 @@ export type AgentMetadata = ReturnType<typeof emptyMetadata>
 
 // Pure projection. Replay must never dispatch a call or consult another agent.
 function updateMetadata(m: AgentMetadata, entry: Experience, index: number) {
-  if (entry.type === "observation" && entry.metadata.function === "react") {
-    m.lastReactionFailed = entry.metadata.failed === true
-    return
-  }
   if (entry.metadata.rejected || entry.metadata.failed) return
   if (entry.type === "observation") {
     const { function: fn, subscription } = entry.metadata

@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { once } from "node:events"
 import { split } from "./stream.ts"
 import { AgentRuntime } from "./runtime.ts"
-import { actionSchema, type Adapters } from "./schema.ts"
+import { actionSchema, type Action, type Adapters } from "./schema.ts"
 
 async function body(request: IncomingMessage) {
   const chunks: Buffer[] = []
@@ -26,6 +26,26 @@ export async function serve(directory: string, port: number, adapters: Adapters)
   // A connection can hold a listen action open. Multiple tabs share the same
   // index, and subscriptions created independently never belong to a tab.
   const temporaryListeners = new Map<number, number>()
+  function hold(res: ServerResponse, action: Extract<Action, { function: "listen" }>) {
+    const existing = agent.subscriptions.find(s => s.event === action.args.event)
+    const index = existing?.index ?? agent.act(action, "connection")
+    if (!agent.metadata.subscriptions.includes(index) || (existing && !temporaryListeners.has(index))) return index
+    temporaryListeners.set(index, (temporaryListeners.get(index) ?? 0) + 1)
+    res.once("close", () => {
+      const remaining = temporaryListeners.get(index)! - 1
+      if (remaining) {
+        temporaryListeners.set(index, remaining)
+        return
+      }
+      temporaryListeners.delete(index)
+      if (agent.active && agent.metadata.subscriptions.includes(index)) {
+        try { agent.act({ function: "unlisten", args: { index } }) }
+        catch (error) { runtime.report(error, agent.address) }
+      }
+    })
+    return index
+  }
+
   let host: string
 
   const server = createServer(async (req, res) => {
@@ -44,12 +64,6 @@ export async function serve(directory: string, port: number, adapters: Adapters)
     if (req.headers.authorization !== "Bearer " + token) return json(401, { error: "unauthorized" })
     try {
       const url = new URL(req.url!, "http://" + host)
-      if (req.method === "GET" && url.pathname === "/api/tree") {
-        return json(200, runtime.list()
-          .filter(a => a === agent || a.address.startsWith(agent.address + "/@"))
-          .map(a => ({ address: a.address, active: a.active, reacting: a.reacting,
-            failed: a.metadata.lastReactionFailed })))
-      }
       if (req.method === "GET" && url.pathname === "/api/session") {
         return json(200, { address: agent.address, type: agent.type, active: agent.active,
           subagents: runtime.inspect(agent, agent.address + "/subagents"),
@@ -62,8 +76,7 @@ export async function serve(directory: string, port: number, adapters: Adapters)
           if (action.function !== "listen" || action.args.revisitExperienceAt !== undefined ||
               split(action.args.event).resource !== "events/experience/end") throw Error("expected an experience listener")
           if (res.destroyed) return
-          const existing = agent.subscriptions.find(s => s.event === action.args.event)
-          const index = existing?.index ?? agent.act(action)
+          const index = hold(res, action)
           if (!agent.metadata.subscriptions.includes(index)) {
             return json(403, agent.stream.read(index + 1).content)
           }
@@ -87,27 +100,23 @@ export async function serve(directory: string, port: number, adapters: Adapters)
               res.once("close", off)
             }
           }
-          if (!existing || temporaryListeners.has(index)) {
-            temporaryListeners.set(index, (temporaryListeners.get(index) ?? 0) + 1)
-            res.once("close", () => {
-              const remaining = temporaryListeners.get(index)! - 1
-              if (remaining) {
-                temporaryListeners.set(index, remaining)
-                return
-              }
-              temporaryListeners.delete(index)
-              if (agent.active && agent.metadata.subscriptions.includes(index)) {
-                try { agent.act({ function: "unlisten", args: { index } }) }
-                catch (error) { runtime.report(error, agent.address) }
-              }
-            })
-          }
+        }
+        const target = url.searchParams.get("activity")
+        let activity = "offline"
+        if (target && agent.metadata.subagents.some(id => agent.address + "/@" + id === target)) {
+          const child = runtime.get(target)
+          if (child.active && ["start", "end"].every(boundary => {
+            const event = target + "/events/react/" + boundary
+            const index = hold(res, { function: "listen", args: { event } })
+            return agent.metadata.subscriptions.includes(index)
+          })) activity = child.reacting ? "active" : "idle"
         }
         // The first frame is always the cursor. A reconnect also gets the current draft.
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" })
         watchers.add(res)
         res.on("close", () => watchers.delete(res))
         res.write("data: " + (agent.stream.length - 1) + "\n\n")
+        if (target !== null) res.write("data: " + JSON.stringify({ activity }) + "\n\n")
         preview?.()
         return
       }
@@ -194,6 +203,10 @@ export async function serve(directory: string, port: number, adapters: Adapters)
   const temporary = file + "." + randomBytes(12).toString("hex")
   try {
     if (agent.type !== "natural") throw Error("expected a natural agent")
+    // A killed host may not have received the last connection's close event.
+    for (const index of agent.metadata.subscriptions) {
+      if (agent.stream.read(index).metadata.temporary) agent.act({ function: "unlisten", args: { index } })
+    }
     writeFileSync(temporary, descriptor, { flag: "wx", mode: 0o600 })
     renameSync(temporary, file)
   } catch (error) {

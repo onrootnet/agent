@@ -4,7 +4,9 @@ each line in `stream/lines.jsonl` is a thought, action or observation with conte
 
 streams are append-only. to correct a saved experience, append a new one. historical `editExperience` actions are readable but cannot be submitted or used in new seeds. old streams already contain the saved content; replay neither reapplies edits nor rewrites the file.
 
-`GET /api/tree` returns the natural agent and its descendants, including retired agents, without recording experiences. each entry gives `address`, `active`, `reacting` (a reaction is in progress) and `failed` (the last completed reaction failed).
+`/api/events` streams the natural agent’s cursor. a POST can subscribe to an agent’s `experience/end`. on GET or POST, `activity` names a direct child whose `react/start` and `react/end` events to subscribe to. the initial cursor is followed by the requested activity state (`active`, `idle` or `offline`). subsequent events are observations in the natural agent’s stream.
+
+connections share subscriptions. the host marks its own `listen` actions with `metadata.temporary` and records `unlisten` when the last connection using one closes or on restart after an unclean shutdown. independently created subscriptions remain open.
 
 `POST /api/thought` and `POST /api/action` accept an optional `expectedIndex` query parameter. if the next index differs, the host returns 409 without appending or executing the request.
 

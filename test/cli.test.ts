@@ -148,48 +148,97 @@ test("browser reads check current grants without recording actions or results", 
   assert.equal(other.stream.length, 3)
 })
 
-test("tree reads report live reactions and replayed failures only within the natural agent's tree", async t => {
-  const cwd = mkdtempSync(join(tmpdir(), "rootnet-tree-"))
-  const root = join(cwd, "@root")
-  t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  const setup = new AgentRuntime({
-    onError() {},
-    async *streamModel() { throw Error("provider unavailable") }
-  })
-  const me = setup.create(join(root, "@me"), [creation({ id: "me", type: "natural", model: null })])
-  setup.create(join(root, "@me2"), [creation({ id: "me2", type: "artificial", model: null })])
-  me.act({ function: "createSubagent", args: [
-    creation({ id: "a", type: "artificial", model: { provider: "mock", name: "demo" } })
+test("activity follows open connections, not page loads or individual tabs", { timeout: 10000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "rootnet-activity-"))
+  const setup = new AgentRuntime({ async *streamModel() {} })
+  const root = setup.create(dir, [creation({ id: "me", type: "natural", model: null })])
+  root.act({ function: "createSubagent", args: [
+    creation({ id: "π", type: "artificial", model: { provider: "mock", name: "demo" } })
   ] })
   await setup.idle()
-  const child = setup.get("@me/@a")
-  child.act({ function: "createSubagent", args: [creation({ id: "b", type: "artificial", model: null })] })
-  child.act({ function: "retireSubagent", args: { target: "@me/@a/@b" } })
   await setup.stop()
-
   const gate = Promise.withResolvers<void>()
-  const host = await serve(root, 0, { async *streamModel() { await gate.promise } })
-  t.after(async () => { gate.resolve(); await host.close() })
+  const host = await serve(dir, 0, { onError() {}, async *streamModel() {
+    await gate.promise
+    throw Error("provider unavailable")
+  } })
+  t.after(async () => { gate.resolve(); await host.close(); rmSync(dir, { recursive: true, force: true }) })
   const { origin, hash } = new URL(host.url)
-  const url = origin + "/api/tree"
   const headers = { authorization: "Bearer " + hash.slice(1) }
-  const tree = async () => (await fetch(url, { headers })).json()
-  const lengths = () => host.agents.map(a => a.stream.length)
-  const before = lengths()
-  assert.equal((await fetch(url)).status, 401)
-  const expected = [
-    { address: "@me", active: true, reacting: false, failed: false },
-    { address: "@me/@a", active: true, reacting: false, failed: true },
-    { address: "@me/@a/@b", active: false, reacting: false, failed: false }
-  ]
-  assert.deepEqual(await tree(), expected)
-  assert.deepEqual(lengths(), before)
-  const live = host.agents.find(a => a.address === child.address)!
-  live.observe("retry")
-  expected[1]!.reacting = true
-  assert.deepEqual(await tree(), expected)
+  const [me, pi] = host.agents as [typeof root, typeof root]
+  const start = pi.address + "/events/react/start", end = pi.address + "/events/react/end"
+  const visit = pi.address + "/events/experience/end"
+  const events = () => me.subscriptions.map(s => s.event)
+  async function tab(activity: string, expected: string, visiting = false) {
+    const url = origin + "/api/events?" + new URLSearchParams({ activity, thoughts: "1" })
+    const controller = new AbortController()
+    const response = await fetch(url, { headers, signal: controller.signal, ...(visiting && {
+      method: "POST", body: JSON.stringify({ function: "listen", args: { event: visit } })
+    }) })
+    assert.equal(response.status, 200)
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let data = ""
+    while (data.split("\n\n").length < 3) {
+      const chunk = await reader.read()
+      assert(!chunk.done)
+      data += chunk.value
+    }
+    assert.deepEqual(data.split("\n\n").slice(0, 2).map(frame => JSON.parse(frame.slice(6))),
+      [me.stream.length - 1, { activity: expected }])
+    return () => controller.abort()
+  }
+  async function until(done: () => boolean) {
+    while (!done()) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal((await fetch(origin + "/api/tree", { headers })).status, 404)
+  const missing = await tab("@other/@π", "offline")
+  missing()
+  assert.deepEqual(events(), [])
+  const first = await tab(pi.address, "idle")
+  assert.deepEqual(events(), [start, end])
+  assert(me.subscriptions.every(s => me.stream.read(s.index).metadata.temporary))
+  const before = me.stream.length
+  pi.observe("begin")
+  await until(() => me.stream.length > before)
+  assert.equal(me.stream.read(before).metadata.source, start)
+  const second = await tab(pi.address, "active", true)
+  assert.deepEqual(events(), [start, end, visit])
+  second()
+  await until(() => !events().includes(visit))
+  assert.deepEqual(events(), [start, end])
+  const next = me.stream.length
   gate.resolve()
-  expected[1]!.reacting = false
-  expected[1]!.failed = false
-  assert.deepEqual(await tree(), expected)
+  await until(() => me.stream.length > next)
+  assert.equal(me.stream.read(next).metadata.source, end)
+  assert.deepEqual(me.stream.read(next).content, { interrupted: false, failed: true, error: "provider unavailable" })
+  first()
+  await until(() => !events().length)
+  const closed = me.stream.length
+  const previous = pi.stream.length
+  pi.observe("while closed")
+  await until(() => pi.stream.length >= previous + 3)
+  assert.equal(me.stream.length, closed)
+  const permanent = me.act({ function: "listen", args: { event: start } })
+  const last = await tab(pi.address, "idle")
+  last()
+  await until(() => events().length === 1)
+  assert.deepEqual(me.metadata.subscriptions, [permanent])
+})
+
+test("a restarted host releases only abandoned connection subscriptions", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "rootnet-restart-"))
+  const setup = new AgentRuntime()
+  const me = setup.create(dir, [creation({ id: "me", type: "natural", model: null })])
+  me.act({ function: "createSubagent", args: [creation({ id: "child", type: "artificial", model: null })] })
+  const permanent = me.act({ function: "listen", args: { event: "@me/@child/events/ready" } })
+  for (const name of ["react/start", "react/end", "experience/end"]) {
+    me.act({ function: "listen", args: { event: "@me/@child/events/" + name } }, "connection")
+  }
+  await setup.stop()
+  assert.equal(me.subscriptions.length, 4)
+  const host = await serve(dir, 0, {})
+  t.after(async () => { await host.close(); rmSync(dir, { recursive: true, force: true }) })
+  const restored = host.agents[0]!
+  assert.deepEqual(restored.metadata.subscriptions, [permanent])
+  assert.equal(restored.stream.length, me.stream.length + 3)
 })
