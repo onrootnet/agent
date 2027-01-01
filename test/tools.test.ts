@@ -166,14 +166,15 @@ test("nested throws and invalid output can be caught or propagate as one call fa
 test("a tool reading its own caller's attention does not append intermediate reads", async t => {
   const { owner, rt } = fixture(t)
   owner.act({ function: "createTool", args: { ...tool, execute: `async self => {
-    const rows = await self.look({target:'@owner/attention'})
+    const selection = await self.look({target:'@owner/attention'})
     const {length} = await self.look({target:'@owner/stream'})
-    return [rows.length, length, rows[rows.length-1].content.function]
+    const rows = await self.look({target:'@owner/stream[0,' + (length - 1) + ']'})
+    return [selection, length, rows[1].content.function]
   }` } })
   const index = owner.act({ function: "call", args: { tool: target, input: null } })
   await rt.idle()
   assert.equal(owner.stream.length, index + 2)
-  assert.deepEqual(last(owner).content, [index + 1, index + 1, "call"])
+  assert.deepEqual(last(owner).content, [[[0, null]], index + 1, "call"])
 })
 
 test("recursion stops at the shared depth limit", async t => {

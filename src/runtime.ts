@@ -292,26 +292,27 @@ export class AgentRuntime {
     const agent = this.authorize(actor.address, "look", target)
     const { resource } = split(target)
     const { stream, metadata: m } = agent
-    if (resource === "attention") return agent.attention(budget)
+    if (resource === "attention") return agent.attentionSelection
     if (assetTarget.test(target)) return { name: this.asset(actor, target).name }
     if (resource.startsWith("pointers/")) return stream.pointer(resource.slice("pointers/".length))
     // Authorize the requested selector, never just the indices it expands to.
     // Consume pointer ranges lazily under the same budget as absolute reads.
     const selector = /^stream\[(.+)\]$/.exec(resource)?.[1]
     if (selector) {
-      const absolute = /^(\d+)(?:-(\d+))?$/.exec(selector)
-      const tail = /^-([1-9]\d*)(:?)$/.exec(selector)
-      let selection: Range[] | null
-      if (absolute) {
-        selection = [[Number(absolute[1]), Number(absolute[2] ?? absolute[1])]]
-      } else if (tail) {
+      const tail = /^-([1-9][0-9]*)(:?)$/.exec(selector)
+      const selection: Range[] = []
+      if (tail) {
         const count = Number(tail[1])
         if (!Number.isSafeInteger(count) || (!tail[2] && count > stream.length)) throw Error("invalid stream index")
         const first = Math.max(0, stream.length - count)
-        selection = tail[2] ? [[first, null]] : [first]
+        selection.push(tail[2] ? [first, null] : first)
       } else {
-        selection = stream.pointer(selector)
-        if (!selection) return null
+        for (const item of selector.split(",")) {
+          const absolute = /^([0-9]+)(?:-([0-9]+))?$/.exec(item)
+          if (absolute) selection.push([Number(absolute[1]), Number(absolute[2] ?? absolute[1])])
+          else if (m.pointers[item] !== undefined) selection.push(item)
+          else return null
+        }
       }
       return Array.from(stream.indices(selection), index => ({ index, ...stream.read(index, budget) }))
     }

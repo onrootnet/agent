@@ -94,14 +94,15 @@ test("a snapshot belongs to its observer without transferring authority on the s
   const target = other.address + "/stream[" + other.thought("confidential") + "]"
   const saved = owner.act({ function: "look", args: { target } }) + 1
   const access = grant(owner, a, "look", "@me/stream")
-  const copy = a.act({ function: "look", args: { target: "@me/attention" } }) + 1
-  const snapshot = owner.attention()
+  const selection = `@me/stream[${saved}]`
+  const copy = a.act({ function: "look", args: { target: selection } }) + 1
+  const snapshot = owner.resolve([saved])
   assert.deepEqual(a.stream.read(copy).content, snapshot)
   assert.match(JSON.stringify(snapshot), /confidential/)
   assert.deepEqual(rt.inspect(a, `@me/stream[${saved}]`), owner.resolve([saved]))
   assert.throws(() => rt.inspect(a, target), /permission denied/)
   revoke(owner, access)
-  assert.throws(() => rt.inspect(a, "@me/attention"), /permission denied/)
+  assert.throws(() => rt.inspect(a, selection), /permission denied/)
   assert.deepEqual(a.resolve([copy])[0]!.content, snapshot)
 })
 

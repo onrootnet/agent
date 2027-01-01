@@ -4,7 +4,9 @@ const id = z.string().regex(/^[\p{L}\p{N}_-]+$/u)
 export const agentAddress = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*$/u)
 const address = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*(?:\/[\p{L}\p{N}_/-]+(?:\[\d+(?:-\d+)?\])?)?$/u)
 const pointer = z.string().regex(/^[\p{L}_][\p{L}\p{N}_-]*$/u)
-const streamLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[(?:[\p{L}_][\p{L}\p{N}_-]*|-[1-9]\d*:?)\]$/u)
+const streamItem = String.raw`(?:[0-9]+(?:-[0-9]+)?|[\p{L}_][\p{L}\p{N}_-]*)`
+const streamLookup = z.string().regex(new RegExp(
+  String.raw`^@[\p{L}\p{N}_-]+(?:/@[\p{L}\p{N}_-]+)*/stream\[(?:${streamItem}(?:,${streamItem})*|-[1-9][0-9]*:?)\]$`, "u"))
 const assetLookup = z.string().regex(/^@[\p{L}\p{N}_-]+(?:\/@[\p{L}\p{N}_-]+)*\/stream\[\d+\]\/asset$/u)
 const index = z.int().nonnegative()
 const range = z.union([index, z.tuple([index, index])])

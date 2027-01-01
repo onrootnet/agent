@@ -158,9 +158,13 @@ export class AgentProcess {
     })
   }
 
-  attention(budget = { bytes: 64 << 20 }, length = this.stream.length) {
+  get attentionSelection(): Range[] {
     const { attention } = this.metadata
-    return this.resolve(attention === null ? [[0, null]] : this.stream.action(attention, "updateAttention").args, budget, length)
+    return attention === null ? [[0, null]] : this.stream.action(attention, "updateAttention").args
+  }
+
+  attention(budget = { bytes: 64 << 20 }, length = this.stream.length) {
+    return this.resolve(this.attentionSelection, budget, length)
   }
 
   private toolContext(): ToolContext {

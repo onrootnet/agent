@@ -116,7 +116,7 @@ test("codex receives a closed experiences schema, no native tools and only agent
     ["updateModel.args.options", json],
     ["revoke.args.index", "Index of the grant action."],
     ["updatePointer.args.selection", selection],
-    ["look.args.target", "Agent address optionally followed by /stream, /stream[4], /stream[2-5], /stream[-1], /stream[-10:], /stream[name], /stream[4]/asset, /attention, /pointers/name, /authority, /tools, /tools/name, /subagents, /subscriptions or /messageRedirect."],
+    ["look.args.target", "Agent address optionally followed by /stream, /stream[4], /stream[2-5], /stream[-1], /stream[-10:], /stream[2-5,8,name], /stream[4]/asset, /attention, /pointers/name, /authority, /tools, /tools/name, /subagents, /subscriptions or /messageRedirect."],
     ["emit.args.payload", json],
     ["listen.args.event", "@agent/events/name, @agent/events/function/start, @agent/events/function/end or @time/events/<unix seconds>."],
     ["listen.args.revisitExperienceAt", "Index in the listener’s stream."],

@@ -20,11 +20,13 @@ attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named po
 {"function":"updateAttention","args":["work",[14,null]]}
 ```
 
-`/pointers/work` returns the unexpanded definition `["plan",8]`. `/stream[work]` returns the entries at indices 3, 4, 5, 2 and 8, in that order. a missing pointer returns null.
+`/attention` and `/pointers/name` return unexpanded selections. here, `/attention` returns `["work",[14,null]]` and `/pointers/work` returns `["plan",8]`. model requests still resolve attention, including local revisits.
 
 a direct `look` checks access and captures the result before appending the action. the observation’s `content` holds that snapshot. anyone who can read the observation can read the snapshot, including nested snapshots, without gaining access to the original source. later changes, removal or revocation do not affect it. historical references remain unchanged and inert.
 
-an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners. `/stream[4]`, `/stream[4-9]`, `/stream[-1]` and `/stream[-10:]` return arrays of indexed entries. `/attention` returns the current selection including local revisits.
+an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners.
+
+`/stream[...]` returns indexed entries. list indices, inclusive ranges and pointer names separated by commas without spaces. pointers expand recursively in place, preserving order and repetitions. in the example, `/stream[1-2,work,3]` selects 1, 2, 3, 4, 5, 2, 8 and 3. a missing pointer returns null for the entire lookup. `/stream[-1]` selects the last entry and `/stream[-10:]` selects up to the last ten; these relative forms stand alone.
 
 stream selections and attention each have a 64 MiB budget, counting each selected or revisited line every time it occurs. direct look results are limited to 64 MiB of utf-8 json and depth 96. if adding the observation would exceed a modeled agent’s attention budget, the look fails instead of saving the snapshot.
 
@@ -83,7 +85,7 @@ only the final recipient gets the message observation. `metadata.source` points 
 
 `input` and `output` are json schema objects (draft-07 by default; set `$schema` to `https://json-schema.org/draft/2020-12/schema` for 2020-12). both compile at invocation before any effects. no external loading, asynchronous schemas or format checks. invalid input prevents execution. invalid output or an uncaught exception fails the call without undoing effects.
 
-`self` acts as the tool owner, not the caller. `await self.look({target})` returns resolved data (including `{length}` for `/stream`), `self.message({to, message})` resolves to `"delivered"`, `self.emit({event, payload})` to null and `self.call({tool, input})` to the nested result. each request uses current owner permissions. failures reject and can be caught. internal requests, including nested calls, produce no action or result entries and no function boundary events.
+`self` acts as the tool owner, not the caller. `await self.look({target})` returns the same data as a direct `look`, `self.message({to, message})` resolves to `"delivered"`, `self.emit({event, payload})` to null and `self.call({tool, input})` to the nested result. each request uses current owner permissions. failures reject and can be caught. internal requests, including nested calls, produce no action or result entries and no function boundary events.
 
 messages and explicit events still reach recipients normally. for tool deliveries, `metadata.source` points to the original top-level `call`, even across owners. `metadata.from` names the executing tool owner for messages, including after redirects. `metadata.event` gives the full event address for events.
 

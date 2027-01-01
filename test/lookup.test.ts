@@ -66,7 +66,7 @@ test("dynamic looks require stream authority but saved results survive revocatio
   owner.act({ function: "updatePointer", args: { name: "draft", selection: [index] } })
   const grant = { to: reader.address, permission: "look" } as const
   owner.act({ function: "grant", args: { ...grant, target: "@a/stream[0]" } })
-  for (const selector of ["draft", "-1:"]) {
+  for (const selector of ["draft", "-1:", "0,0", "0,draft"]) {
     assert.equal(look(reader, "@a/stream[" + selector + "]").metadata.failed, true)
   }
   const permission = owner.act({ function: "grant", args: { ...grant, target: "@a/stream" } })
@@ -81,17 +81,21 @@ test("dynamic looks require stream authority but saved results survive revocatio
   assert.deepEqual(restored.resolve([ref.index, page.index]), [ref, page])
 })
 
-test("ancestor looks resolve current model inputs and listen without changing the descendant", async t => {
+test("ancestor looks return unexpanded attention while model requests resolve it", async t => {
   const runtime = new AgentRuntime({ async *streamModel() {} })
   const me = runtime.create(folder(t), [natural("me")])
   me.act({ function: "createSubagent", args: [creation({ type: "artificial", id: "π", model: { provider: "test", name: "test" } })] })
   const pi = runtime.get("@me/@π")
-  pi.thought("past")
-  pi.act({ function: "updateAttention", args: [[2, null]] })
+  assert.deepEqual(look(me, pi.address + "/attention").content, [[0, null]])
+  const past = pi.thought("past")
+  pi.act({ function: "updatePointer", args: { name: "past", selection: [past] } })
+  const start = pi.stream.length
+  pi.act({ function: "updateAttention", args: ["past", 0, [start, null]] })
   look(pi, pi.address + "/stream[1]")
   const before = pi.stream.length
   const attention = look(me, pi.address + "/attention")
-  assert.deepEqual(attention.content, pi.buildRequest().attention)
+  assert.deepEqual(attention.content, ["past", 0, [start, null]])
+  assert.deepEqual(pi.buildRequest().attention, pi.resolve([past, 0, [start, before - 1]]))
   const event = pi.address + "/events/experience/end"
   me.act({ function: "listen", args: { event } })
   assert.equal(pi.stream.length, before)
@@ -99,8 +103,8 @@ test("ancestor looks resolve current model inputs and listen without changing th
   pi.act({ function: "updateAttention", args: [[0, null]] })
   await runtime.idle()
   assert.equal(me.stream.read(me.stream.length - 1).metadata.source, event)
+  assert.deepEqual(look(me, pi.address + "/attention").content, [[0, null]])
   const end = me.stream.length
-  assert.notDeepEqual(attention.content, pi.buildRequest().attention)
   assert.deepEqual(me.resolve([attention.index])[0], attention)
   assert.equal(me.stream.length, end)
   await runtime.stop()
@@ -120,8 +124,9 @@ test("historical references stay inert in attention, nested looks, revisits and 
   const before = a.attention()
   assert.deepEqual(before[0], { index, ...legacy })
   assert.deepEqual(before.at(-1)!.resolved, before[0])
-  const snapshot = look(a, "@a/attention")
-  assert.deepEqual(snapshot.content, before)
+  assert.deepEqual(look(a, "@a/attention").content, [[index, null]])
+  const snapshot = look(a, `@a/stream[${index}]`)
+  assert.deepEqual(snapshot.content, [before[0]])
   assert.doesNotMatch(JSON.stringify(snapshot), /not copied/)
   const file = join(dir, "stream/lines.jsonl"), bytes = readFileSync(file)
   const restored = new AgentRuntime().open(dir)
@@ -187,6 +192,30 @@ test("nested pointers follow changes in attention but freeze ranges and duplicat
   const restored = new AgentRuntime().open(dir)
   assert.deepEqual(restored.attention().slice(0, 4).map(r => r.index), [2, 0, 2, start])
   assert.deepEqual(restored.resolve([ref.index])[0]!.content, a.resolve([1, 2, 1, 0, 1, 2, 1]))
+})
+
+test("mixed selections expand in order under one budget and freeze at lookup", t => {
+  const dir = folder(t), rt = new AgentRuntime()
+  const a = rt.create(dir, [natural("a")])
+  a.thought("one")
+  a.thought("two")
+  a.act({ function: "updatePointer", args: { name: "π-1", selection: [[1, 2], 0] } })
+  a.act({ function: "updatePointer", args: { name: "work", selection: [2, "π-1"] } })
+  const target = "@a/stream[2,work,0-1,π-1,2]"
+  const expected = a.resolve([2, 2, 1, 2, 0, 0, 1, 1, 2, 0, 2])
+  const snapshot = look(a, target)
+  assert.deepEqual(snapshot.content, expected)
+  const bytes = Buffer.byteLength(JSON.stringify(a.stream.read(1))) + 1
+  assert.throws(() => rt.inspect(a, "@a/stream[1,π-1]", { bytes }), /selection too large/)
+  assert.equal(look(a, "@a/stream[0,missing,1]").content, null)
+  for (const selector of ["1,2-1", "1,999", "1,,2", ",1", "1,", "1,-1", "-1:,2"]) {
+    a.act({ function: "look", args: { target: `@a/stream[${selector}]` } })
+    assert.equal(a.stream.read(a.stream.length - 1).metadata.failed, true, selector)
+  }
+  a.act({ function: "updatePointer", args: { name: "π-1", selection: [0] } })
+  const restored = new AgentRuntime().open(dir)
+  assert.deepEqual(restored.stream.read(snapshot.index).content, expected)
+  assert.deepEqual(look(restored, target).content, restored.resolve([2, 2, 0, 0, 1, 0, 2]))
 })
 
 test("invalid updates preserve definitions; deletion lists only current direct users", t => {

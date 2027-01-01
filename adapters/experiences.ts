@@ -28,7 +28,7 @@ const args = {
   grant: z.strictObject({ to: text, permission: z.enum(["look", "message", "call", "listen"]), target: text }),
   revoke: z.strictObject({ index: index.describe("Index of the grant action.") }),
   look: z.strictObject({
-    target: text.describe("Agent address optionally followed by /stream, /stream[4], /stream[2-5], /stream[-1], /stream[-10:], /stream[name], /stream[4]/asset, /attention, /pointers/name, /authority, /tools, /tools/name, /subagents, /subscriptions or /messageRedirect.")
+    target: text.describe("Agent address optionally followed by /stream, /stream[4], /stream[2-5], /stream[-1], /stream[-10:], /stream[2-5,8,name], /stream[4]/asset, /attention, /pointers/name, /authority, /tools, /tools/name, /subagents, /subscriptions or /messageRedirect.")
   }),
   message: z.strictObject({ to: text, message: text }),
   redirectMessages: z.strictObject({ to: text.nullable(), except: z.array(text) }),
