@@ -3,7 +3,7 @@ import { basename, join } from "node:path"
 import { runTool } from "./sandbox.ts"
 import { loadSecrets, toolFetch, type Secrets } from "./secrets.ts"
 import { AgentProcess } from "./agent.ts"
-import { actionSchema, now, reactsToResult, type Tool, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
+import { actionSchema, now, reactsToResult, type Tool, type Action, type Adapters, type Experience, type Grant, type Json, type Range } from "./schema.ts"
 import { Stream, initialState, split } from "./stream.ts"
 import { TimeAgent, timeAddress, timePrefix } from "./time.ts"
 
@@ -11,11 +11,15 @@ type Agent = AgentProcess
 type Scope = { signal: AbortSignal; depth: number; budget: { remaining: number } }
 const assetTarget = /\/stream\[(\d+)\]\/asset$/
 
-// Nested looks must be visible to every reader along the path.
-export type Resolution = {
-  readers: string[]
-  path: string[]
-  budget: { bytes: number }
+// Snapshots can themselves contain snapshots. Bound nesting before serializing
+// so a successful look cannot create an observation too deep to replay.
+function checkSnapshot(value: Json, depth = 0) {
+  if (depth > 96) throw Error("look result too deeply nested")
+  if (Array.isArray(value)) {
+    for (const child of value) checkSnapshot(child, depth + 1)
+  } else if (value && typeof value === "object") {
+    for (const key of Object.keys(value)) checkSnapshot(value[key]!, depth + 1)
+  }
 }
 
 // @root groups independent trees. It contributes neither an address nor authority.
@@ -280,39 +284,36 @@ export class AgentRuntime {
     return { directory: stream.directory, name: this.adapters.assetName(stream.read(Number(match[1]))) }
   }
 
-  inspect(actor: Agent, target: string, resolution?: Resolution): Json {
+  inspect(actor: Agent, target: string, budget = { bytes: 64 << 20 }): Json {
     if (target === timeAddress) {
       return { address: timeAddress, type: "artificial", active: true, model: null,
         tools: [], subagents: [], events: [timePrefix + "<unix seconds>"] }
     }
     const agent = this.authorize(actor.address, "look", target)
-    for (const reader of resolution?.readers ?? []) this.authorize(reader, "look", target)
     const { resource } = split(target)
     const { stream, metadata: m } = agent
-    if (resource === "attention") {
-      const path = resolution?.path ?? []
-      if (path.includes(target) || path.length >= 16) throw Error("recursive reference")
-      const next = {
-        readers: [...(resolution?.readers ?? []), actor.address], path: [...path, target],
-        budget: resolution?.budget ?? { bytes: 64 * 1024 * 1024 }
-      }
-      return agent.attention(next)
-    }
-    const asset = assetTarget.exec(target)
-    if (asset) return { name: this.asset(actor, target).name }
+    if (resource === "attention") return agent.attention(budget)
+    if (assetTarget.test(target)) return { name: this.asset(actor, target).name }
     if (resource.startsWith("pointers/")) return stream.pointer(resource.slice("pointers/".length))
-    // A frozen pointer can contain several absolute ranges in any order.
-    const selector = /^stream\[([\d,-]+)\]$/.exec(resource)?.[1]
+    // Authorize the requested selector, never just the indices it expands to.
+    // Consume pointer ranges lazily under the same budget as absolute reads.
+    const selector = /^stream\[(.+)\]$/.exec(resource)?.[1]
     if (selector) {
-      const rows = []
-      for (const part of selector.split(",")) {
-        const range = /^(\d+)(?:-(\d+))?$/.exec(part)
-        if (!range) throw Error("invalid stream range")
-        const first = Number(range[1]), last = Number(range[2] ?? first)
-        if (last < first || last >= stream.length) throw Error("invalid stream range")
-        for (let index = first; index <= last; index++) rows.push({ index, ...stream.read(index, resolution?.budget) })
+      const absolute = /^(\d+)(?:-(\d+))?$/.exec(selector)
+      const tail = /^-([1-9]\d*)(:?)$/.exec(selector)
+      let selection: Range[] | null
+      if (absolute) {
+        selection = [[Number(absolute[1]), Number(absolute[2] ?? absolute[1])]]
+      } else if (tail) {
+        const count = Number(tail[1])
+        if (!Number.isSafeInteger(count) || (!tail[2] && count > stream.length)) throw Error("invalid stream index")
+        const first = Math.max(0, stream.length - count)
+        selection = tail[2] ? [[first, null]] : [first]
+      } else {
+        selection = stream.pointer(selector)
+        if (!selection) return null
       }
-      return rows
+      return Array.from(stream.indices(selection), index => ({ index, ...stream.read(index, budget) }))
     }
     if (resource.startsWith("tools/")) {
       const tool = agent.tools.find(t => "tools/" + t.id === resource)
@@ -384,40 +385,6 @@ export class AgentRuntime {
     }
   }
 
-  // Freeze a lookup against the stream before the look action itself is appended.
-  // Dynamic selectors require authority over the stream. An exact grant on a
-  // permanent index only authorizes that absolute address.
-  lookup(actor: Agent, target: string) {
-    if (target === timeAddress) return target
-    const owner = this.authorize(actor.address, "look", target)
-    const { resource } = split(target)
-    const asset = assetTarget.exec(target)
-    if (asset) {
-      this.asset(actor, target)
-      return target
-    }
-    const selector = /^stream\[(.+)\]$/.exec(resource)?.[1]
-    if (!selector) return target
-    const length = owner.stream.length
-    const absolute = /^(\d+)(?:-(\d+))?$/.exec(selector)
-    if (absolute) {
-      const first = Number(absolute[1]), last = Number(absolute[2] ?? first)
-      if (first > last || last >= length) throw Error("invalid stream range")
-      return target
-    }
-    if (selector.startsWith("-")) {
-      const tail = selector.endsWith(":")
-      const count = Number(selector.slice(1, tail ? -1 : undefined))
-      if (!Number.isSafeInteger(count) || (!tail && count > length)) throw Error("invalid stream index")
-      const first = Math.max(0, length - count)
-      return owner.address + "/stream[" + first + (tail ? "-" + (length - 1) : "") + "]"
-    }
-    const selection = owner.stream.pointer(selector)
-    if (!selection) return null
-    const parts = Array.from(owner.stream.ranges(selection), r => typeof r === "number" ? r : r.join("-"))
-    return owner.address + "/stream[" + parts.join(",") + "]"
-  }
-
   // Direct actions run the effect after recording; tool requests run it immediately.
   prepare(actor: Agent, a: Action, source: string, parent?: Scope): () => Json | void | Promise<Json> {
     const address = actor.address
@@ -462,16 +429,13 @@ export class AgentRuntime {
         }
       }
       case "look": {
-        const target = this.lookup(actor, a.args.target)
-        return () => {
-          if (target === null) return null
-          if (parent) return this.inspect(actor, target, {
-            readers: [], path: [], budget: { bytes: 8 * 1024 * 1024 }
-          })
-          const { resource } = split(target)
-          return resource.startsWith("stream[") || resource === "attention"
-            ? { reference: target } : this.inspect(actor, target)
+        // Read before appending the action, even for the actor’s own attention.
+        const value = this.inspect(actor, a.args.target, { bytes: parent ? 8 << 20 : 64 << 20 })
+        if (!parent) {
+          checkSnapshot(value)
+          if (Buffer.byteLength(JSON.stringify(value)) > 64 << 20) throw Error("look result too large")
         }
+        return () => value
       }
       case "call": {
         const tool = this.toolFor(address, a.args.tool)

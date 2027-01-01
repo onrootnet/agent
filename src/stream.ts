@@ -100,7 +100,7 @@ export class Stream {
   read(index: number, budget?: { bytes: number }): Experience {
     const row = this.rows[index]
     if (row === undefined) throw Error("unknown experience " + index)
-    if (budget && (budget.bytes -= Buffer.byteLength(row) + 1) < 0) throw Error("reference too large")
+    if (budget && (budget.bytes -= Buffer.byteLength(row) + 1) < 0) throw Error("selection too large")
     return JSON.parse(row)
   }
 

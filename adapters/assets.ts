@@ -46,22 +46,21 @@ export async function preview(directory: string, name: string) {
 }
 
 export async function assetImages(attention: IndexedExperience[], context: ToolContext) {
-  const assetTarget = /\/stream\[(\d+)\]\/asset$/
   const result: { index: number; jpeg: Buffer }[] = []
-  const selected = new Map<string, typeof attention[number]>()
+  const selected = new Map<string, { item: IndexedExperience; name: string }>()
   for (const item of attention.slice().reverse()) {
+    const target = item.metadata.assetTarget
     if (item.type !== "observation" || item.metadata.function !== "look" || item.metadata.failed ||
-        item.metadata.redacted || !item.content || typeof item.content !== "object" || !("reference" in item.content)) continue
-    const target = item.content.reference
-    if (typeof target !== "string" || !assetTarget.test(target) || !item.resolved ||
-        typeof item.resolved !== "object" || !("name" in item.resolved) || selected.has(target)) continue
-    if (selected.size < 2) selected.set(target, item)
+        item.metadata.redacted || !target || selected.has(target) || !item.content ||
+        typeof item.content !== "object" || !("name" in item.content) || typeof item.content.name !== "string") continue
+    if (selected.size < 2) selected.set(target, { item, name: item.content.name })
     else item.resolved = { error: "image omitted: two newer assets in attention" }
   }
-  const images = await Promise.all([...selected].reverse().map(async ([target, item]) => {
+  const images = await Promise.all([...selected].reverse().map(async ([target, { item, name }]) => {
     try {
-      const { directory, name } = context.asset(target)
-      const jpeg = await preview(directory, name)
+      const asset = context.asset(target)
+      if (asset.name !== name) throw Error("asset changed")
+      const jpeg = await preview(asset.directory, asset.name)
       return { target, item, name, jpeg }
     } catch { item.resolved = { error: "image unavailable" } }
   }))
@@ -72,7 +71,7 @@ export async function assetImages(attention: IndexedExperience[], context: ToolC
     try {
       if (context.asset(target).name !== name) throw Error("asset changed")
       result.push({ index: item.index, jpeg })
-    } catch { item.resolved = { error: "reference unavailable" } }
+    } catch { item.resolved = { error: "image unavailable" } }
   }
   return result
 }

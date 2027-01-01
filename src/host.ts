@@ -130,9 +130,7 @@ export async function serve(directory: string, port: number, adapters: Adapters)
         if (targets.length !== 1 || !/^(?:attention|stream\[(?:\d+(?:-\d+)?|-[1-9]\d*:)\])$/.test(split(target).resource)) {
           throw Error("expected a stream range or attention")
         }
-        const address = runtime.lookup(agent, target)
-        if (!address) throw Error("unknown target")
-        return json(200, runtime.inspect(agent, address, { readers: [], path: [], budget: { bytes: 64 * 1024 * 1024 } }))
+        return json(200, runtime.inspect(agent, target))
       }
       if (req.method === "GET" && url.pathname === "/api/resolve") {
         const values = url.searchParams.getAll("index")

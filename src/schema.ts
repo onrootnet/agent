@@ -81,6 +81,7 @@ const metadata = z.strictObject({
   reaction: z.string().optional(),
   message: z.string().optional(),
   failure: z.string().optional(),
+  assetTarget: assetLookup.optional(),
   asset: z.strictObject({ name: z.string(), path: z.string() }).optional(),
   url: z.string().optional(),
   timestampSource: z.enum(["import", "migration"]).optional()

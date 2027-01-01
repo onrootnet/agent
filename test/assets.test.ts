@@ -43,14 +43,17 @@ test("only direct asset looks in attention attach pixels; check current authorit
   assert.equal((await react(target)).images, undefined)
   const req = await react(asset)
   const observation = req.attention.at(-1)!
-  assert.deepEqual(reader.stream.read(observation.index).content, { reference: asset })
-  assert.deepEqual(observation.resolved, { name: "Screenshot at 10.34.52 PM.png" })
+  assert.equal(observation.metadata.assetTarget, asset)
+  assert.deepEqual(observation.content, { name: "Screenshot at 10.34.52 PM.png" })
   assert.equal(req.images?.[0]?.index, observation.index)
   const meta = await sharp(req.images![0]!.jpeg).metadata()
   assert.deepEqual([meta.format, meta.width, meta.height], ["jpeg", 1800, 90])
   assert.deepEqual((await react()).images, req.images)
   owner.act({ function: "revoke", args: { index: permission } })
-  assert.equal((await react()).images, undefined)
+  const revoked = await react()
+  assert.equal(revoked.images, undefined)
+  assert.deepEqual(revoked.attention[observation.index]!.content, observation.content)
+  assert.deepEqual(reader.resolve([observation.index])[0], observation)
   grant("@a/stream")
   assert.deepEqual((await react()).images, req.images)
 })
@@ -79,4 +82,22 @@ test("malformed, missing, corrupt and linked images fail closed without breaking
     const last = req.attention.at(-1)!
     if (!last.metadata.failed) assert.deepEqual(last.resolved, { error: "image unavailable" })
   }
+})
+
+test("legacy asset references and nested snapshots never request image bytes", async t => {
+  const { reader, grant, add, react } = await fixture(t)
+  grant("@a/stream")
+  const target = `@a/stream[${add()}]/asset`
+  const legacy = reader.experience({ type: "observation", content: { reference: target },
+    metadata: { timestamp: new Date().toISOString(), function: "look" } }, "passive")
+  const old = await react()
+  assert.equal(old.images, undefined)
+  assert.deepEqual(old.attention[legacy], { index: legacy, ...reader.stream.read(legacy) })
+  const opened = await react(target)
+  assert.equal(opened.images?.length, 1)
+  const saved = opened.attention.at(-1)!.index
+  reader.act({ function: "updateAttention", args: [[reader.stream.length, null]] })
+  const nested = await react(`@b/stream[${saved}]`)
+  assert.equal(nested.images, undefined)
+  assert.deepEqual(nested.attention.at(-1)!.content, reader.resolve([saved]))
 })

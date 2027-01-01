@@ -12,7 +12,7 @@ node src/cli.ts ../@root
 
 leave the runtime running and open the [client](https://github.com/onrootnet/client) in a second terminal.
 
-the stream is the source of agent state. attention selects the experiences sent to the model. the runtime resolves references, checks permissions, executes actions and logs each reaction. the [specification](specification.md) covers these rules.
+the stream is the source of agent state. attention selects the experiences sent to the model. the runtime checks permissions, executes actions and logs each reaction. the [specification](specification.md) covers these rules.
 
 for codex, run `node src/cli.ts ../@root --adapters ./adapters/codex.ts`. this adapter uses the local codex login and an isolated thread per reaction. it requests structured output and supports asset previews and tool images. use a codex cli that confirms isolated dynamic tools (tested with 0.180.0). set `ROOTNET_CODEX` to its path if needed. select a different provider by passing its module to `--adapters` or `ROOTNET_ADAPTERS`.
 

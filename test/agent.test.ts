@@ -242,7 +242,7 @@ test("a launched tool survives interruption, its current definition is resolved 
   assert.equal(receipt.content, "ok")
 })
 
-test("messages, stream references and grants have independent effects", async t => {
+test("messages, stream snapshots and grants have independent effects", async t => {
   const rt = new AgentRuntime(silent)
   const me = rt.create(folder(t), [natural()])
   me.act({ function: "createSubagent", args: [ai()] })
@@ -258,10 +258,10 @@ test("messages, stream references and grants have independent effects", async t 
   const line = me.thought("only once")
   const grant = me.act({ function: "grant", args: { permission: "look", target: "@me/stream", to: pi.address } })
   pi.act({ function: "look", args: { target: "@me/stream[" + line + "]" } })
-  assert.equal(JSON.stringify(last(pi)).includes("only once"), false)
+  assert.deepEqual(last(pi).content, me.resolve([line]))
   assert.match(JSON.stringify(pi.buildRequest()), /only once/)
   me.act({ function: "revoke", args: { index: grant } })
-  assert.equal(JSON.stringify(pi.buildRequest()).includes("only once"), false)
+  assert.match(JSON.stringify(pi.buildRequest()), /only once/)
   await rt.idle()
 })
 
@@ -632,4 +632,50 @@ test("passive results never interrupt ongoing inference, including rejected and 
   agent.act({ function: "look", args: { target: "@π" } })
   await runtime.idle()
   assert.equal(calls, 2)
+})
+
+test("model attention updates cannot skip observations arriving after the input boundary", async t => {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const requests: ModelRequest[] = []
+  const rt = new AgentRuntime({
+    async *streamModel(request): AsyncGenerator<ModelOutput> {
+      requests.push(request)
+      if (requests.length !== 1) return
+      started.resolve()
+      await release.promise
+      yield { type: "thought", content: "new note" }
+      yield { type: "action", action: { function: "updatePointer", args: { name: "note", selection: [6] } } }
+      yield { type: "action", action: { function: "updateAttention", args: [1, [0, 1], "note", [2, null]] } }
+      for (const args of [[2, [2, null]], [[0, 2], [2, null]], [[3, null]]]) {
+        yield { type: "action", action: { function: "updateAttention", args, reactToResult: false } }
+      }
+      yield { type: "call", name: "updateAttention", input: { args: [[6, null]], reactToResult: false } }
+    }
+  })
+  const dir = folder(t)
+  const agent = rt.create(dir, [ai(), action({ function: "listen", args: { event: "@π/events/ready" } })])
+  await started.promise
+  assert.deepEqual(agent.stream.read(2).content, { function: "react", args: {} })
+  // A concurrent non-model action still validates against the current length.
+  const host = agent.act({ function: "updateAttention", args: [[3, null]] })
+  assert.equal(agent.metadata.attention, host)
+  rt.publish(agent, "ready", "during inference")
+  await Promise.resolve()
+  agent.result("call", "@π/stream[0]", "passive result", false, false)
+  release.resolve()
+  await rt.idle()
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[0]!.attention.map(row => row.index), [0, 1])
+  assert.equal(agent.metadata.attention, 8)
+  assert.deepEqual(agent.stream.pointer("note"), [6])
+  for (const index of [9, 11, 13, 15]) {
+    assert.equal(agent.stream.read(index).metadata.rejected, true)
+    assert.equal(agent.stream.read(index + 1).metadata.failed, true)
+  }
+  const input = requests[1]!.attention
+  assert.deepEqual(input.slice(0, 5).map(row => row.index), [1, 0, 1, 6, 2])
+  assert.deepEqual(input.slice(4), agent.resolve([[2, 17]]))
+  assert.equal(input[6]!.content, "during inference")
+  assert.equal(input[7]!.content, "passive result")
+  assert.deepEqual(new AgentRuntime().open(dir).attention(), agent.attention())
 })

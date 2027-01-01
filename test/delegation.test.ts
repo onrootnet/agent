@@ -43,7 +43,7 @@ test("delegation requires current access, an explicit grant and a strict descend
   grant(a, c, "look", target)
   assert.deepEqual(rt.inspect(c, target), owner.resolve([0]))
   assert.throws(() => rt.inspect(b, target), /permission denied/)
-  assert.throws(() => rt.lookup(c, "@me/stream[-1]"), /permission denied/)
+  assert.throws(() => rt.inspect(c, "@me/stream[-1]"), /permission denied/)
 })
 
 test("whole-stream look covers every look on the owner, not other agents or permissions", t => {
@@ -88,48 +88,49 @@ test("delegated whole-stream look and exact grants retain distinct scopes across
   assert.deepEqual(rt.inspect(b, "@me"), rt.inspect(owner, "@me"))
 })
 
-test("whole-stream look does not transfer access through nested attention references", t => {
-  const { owner, a, child } = fixture(t)
+test("a snapshot belongs to its observer without transferring authority on the source", t => {
+  const { owner, a, child, rt } = fixture(t)
   const other = child(owner, "other")
-  const index = other.thought("confidential")
-  owner.act({ function: "look", args: { target: other.address + "/stream[" + index + "]" } })
-  grant(owner, a, "look", "@me/stream")
-  const ref = a.act({ function: "look", args: { target: "@me/attention" } }) + 1
-  const resolved = () => JSON.stringify(a.resolve([ref])[0]!.resolved)
-  assert.match(resolved(), /reference unavailable/)
-  assert.doesNotMatch(resolved(), /confidential/)
-  const access = grant(other, a, "look", other.address + "/stream")
-  assert.match(resolved(), /confidential/)
-  revoke(other, access)
-  assert.doesNotMatch(resolved(), /confidential/)
+  const target = other.address + "/stream[" + other.thought("confidential") + "]"
+  const saved = owner.act({ function: "look", args: { target } }) + 1
+  const access = grant(owner, a, "look", "@me/stream")
+  const copy = a.act({ function: "look", args: { target: "@me/attention" } }) + 1
+  const snapshot = owner.attention()
+  assert.deepEqual(a.stream.read(copy).content, snapshot)
+  assert.match(JSON.stringify(snapshot), /confidential/)
+  assert.deepEqual(rt.inspect(a, `@me/stream[${saved}]`), owner.resolve([saved]))
+  assert.throws(() => rt.inspect(a, target), /permission denied/)
+  revoke(owner, access)
+  assert.throws(() => rt.inspect(a, "@me/attention"), /permission denied/)
+  assert.deepEqual(a.resolve([copy])[0]!.content, snapshot)
 })
 
-test("multi-hop references track live scope, revocation and restoration across replay", t => {
+test("multi-hop grants govern fresh looks but not saved observations across replay", t => {
   const { dir, owner, a, b, c } = fixture(t)
   const stream = "@me/stream", target = stream + "[0]"
   const upstream = grant(owner, a, "look", stream)
   const middle = grant(a, b, "look", stream)
   grant(b, c, "look", target)
-  const ref = c.act({ function: "look", args: { target } }) + 1
-  const resolved = (actor: AgentProcess) => actor.resolve([ref])[0]!.resolved
-  const unavailable = { error: "reference unavailable" }
-  assert.deepEqual(resolved(c), owner.resolve([0]))
+  const saved = c.act({ function: "look", args: { target } }) + 1
+  const snapshot = owner.resolve([0])
+  assert.deepEqual(c.stream.read(saved).content, snapshot)
   revoke(owner, upstream)
-  assert.deepEqual(resolved(c), unavailable)
+  assert.deepEqual(c.resolve([saved])[0]!.content, snapshot)
   const rt = new AgentRuntime()
   const root = rt.open(dir), leaf = rt.get(c.address)
   assert.deepEqual(rt.get(b.address).grants, b.grants)
-  assert.deepEqual(resolved(leaf), unavailable)
+  assert.deepEqual(leaf.resolve([saved])[0]!.content, snapshot)
+  assert.throws(() => rt.inspect(leaf, target), /permission denied/)
   // A single index cannot reactivate a delegation of the entire stream.
   grant(root, rt.get(a.address), "look", target)
-  assert.deepEqual(resolved(leaf), unavailable)
+  assert.throws(() => rt.inspect(leaf, target), /permission denied/)
   grant(root, rt.get(a.address), "look", stream)
-  assert.deepEqual(resolved(leaf), root.resolve([0]))
+  assert.deepEqual(rt.inspect(leaf, target), snapshot)
   assert.throws(() => rt.inspect(leaf, stream), /permission denied/)
   revoke(rt.get(a.address), middle)
-  assert.deepEqual(resolved(leaf), unavailable)
+  assert.throws(() => rt.inspect(leaf, target), /permission denied/)
   grant(root, rt.get(b.address), "look", target)
-  assert.deepEqual(resolved(leaf), root.resolve([0]))
+  assert.deepEqual(rt.inspect(leaf, target), snapshot)
 })
 
 test("ancestors can message descendants without grants, even after revocation", t => {
@@ -150,7 +151,7 @@ test("implicit look, listen and message can be delegated across descendant branc
   const event = other.address + "/events/ready", target = other.address + "/tools/check"
   other.act({ function: "createTool", args: { id: "check", execute: "async (self, input) => input", description: "check", input: {}, output: {} } })
   grant(a, b, "look", other.address)
-  assert.equal(rt.lookup(b, other.address), other.address)
+  assert.deepEqual(rt.inspect(b, other.address), rt.inspect(other, other.address))
   grant(a, b, "listen", event)
   b.act({ function: "listen", args: { event } })
   other.act({ function: "emit", args: { event: "ready", payload: 42 } })

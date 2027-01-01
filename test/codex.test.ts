@@ -246,7 +246,7 @@ test("a reactive result discards the remaining items", async t => {
     ["first", "second", "resumed"])
   assert.equal(demo.metadata.pointers.stale, undefined)
   assert.partialDeepStrictEqual(demo.stream.read(5).content, { interrupted: true })
-  assert.deepEqual(demo.stream.read(6).content, { reference: "@demo/stream[2]" })
+  assert.deepEqual(demo.stream.read(6).content, demo.resolve([2]))
 })
 
 for (const [name, code, error] of [

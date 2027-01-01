@@ -82,11 +82,11 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
         assert.equal((await fetch(api + "resolve" + param, { headers })).status, 400)
       }
       const entry = await (await fetch(resolve, { headers })).json()
-      assert.deepEqual(entry.content, { reference: "@me/stream[1-1]" })
-      assert.equal(entry.resolved[0].content, "test")
+      assert.equal(entry.content[0].index, 1)
+      assert.equal(entry.content[0].content, "test")
       const page = await (await fetch(api + "stream", { headers })).json()
       assert.equal(page.end, 3)
-      assert(!("resolved" in page.entries[3]))
+      assert.deepEqual(entry, page.entries[3])
       const append = (index: string | number) => fetch(api + "thought?expectedIndex=" + index, { headers, method: "POST", body: "next" })
       for (const invalid of ["", "1.5", "-1", "4&expectedIndex=4", "99999999999999999"]) {
         assert.equal((await append(invalid)).status, 400)

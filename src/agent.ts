@@ -1,7 +1,7 @@
 import { actionSchema, decodeCall, modelTools, now, reactsToResult, type Experience, type IndexedExperience,
   type Json, type ModelOutput, type ModelRequest, type Range, type ToolContext } from "./schema.ts"
 import { Stream, lineAddress, toolAt, validateState } from "./stream.ts"
-import type { AgentRuntime, Resolution } from "./runtime.ts"
+import type { AgentRuntime } from "./runtime.ts"
 
 type Draft = { text: string; timestamp: string; index: number }
 
@@ -71,6 +71,12 @@ export class AgentProcess {
       throw Error("agent is retired")
     }
     if (observation && reaction === "interrupt") this.interrupt()
+    // The action and any interrupted reaction receipt are now in the open tail.
+    // Charge the pending row exactly as Stream.read will on the next reaction.
+    if (observation && entry.metadata.function === "look" && !entry.metadata.failed && this.model) {
+      const bytes = (64 << 20) - Buffer.byteLength(JSON.stringify(entry)) - 1
+      this.attention({ bytes })
+    }
     this.runtime.publish(this, "experience/start")
     const index = this.stream.append(entry)
     this.onAppend?.(index)
@@ -82,13 +88,13 @@ export class AgentProcess {
   }
 
   result(fn: string, source: string, content: Json, failed = false, react = true,
-    receipt?: { deliveredTo: string; via?: string[] }) {
+    receipt?: { deliveredTo: string; via?: string[] } | { assetTarget: string }) {
     if (!this.active) return
     this.experience({ type: "observation", content,
       metadata: { timestamp: now(), function: fn, source, ...receipt, ...(failed && { failed: true }) } }, react ? "interrupt" : "passive")
   }
 
-  act(input: unknown, scope?: "connection"): number {
+  act(input: unknown, scope?: "connection" | number): number {
     if (!this.active) throw Error("agent is retired")
     const parsed = actionSchema.safeParse(input)
     if (!parsed.success) {
@@ -111,7 +117,9 @@ export class AgentProcess {
 
     let execute: ReturnType<AgentRuntime["prepare"]>
     try {
-      validateState(a, this.address, this.metadata, this.stream.length, i => this.stream.read(i))
+      // Only model attention updates are bounded by the input, not concurrent host actions.
+      const length = fn === "updateAttention" && typeof scope === "number" ? scope : this.stream.length
+      validateState(a, this.address, this.metadata, length, i => this.stream.read(i))
       execute = this.runtime.prepare(this, a, source)
     } catch (error) {
       const index = this.experience({ type: "action", content: a, metadata: { ...metadata, rejected: true } })
@@ -121,7 +129,11 @@ export class AgentProcess {
 
     const index = this.experience({ type: "action", content: a, metadata })
     const finish = (value: Json | void) => {
-      if (value !== undefined) this.result(fn, source, value, false, reactsToResult(a))
+      if (value !== undefined) {
+        const asset = a.function === "look" && /\/stream\[\d+\]\/asset$/.test(a.args.target)
+          ? { assetTarget: a.args.target } : undefined
+        this.result(fn, source, value, false, reactsToResult(a), asset)
+      }
       this.runtime.publish(this, fn + "/end")
     }
     try {
@@ -134,29 +146,21 @@ export class AgentProcess {
     return index
   }
 
-  resolve(ranges: Range[], resolution?: Resolution, length = this.stream.length): IndexedExperience[] {
-    const read = (index: number) => this.stream.read(index, resolution?.budget)
+  resolve(ranges: Range[], budget = { bytes: 64 << 20 }, length = this.stream.length): IndexedExperience[] {
     return Array.from(this.stream.indices(ranges, length), index => {
-      const entry = read(index)
+      const entry = this.stream.read(index, budget)
       const item: IndexedExperience = { index, ...entry }
-      if (entry.type === "observation" && !entry.metadata.redacted) {
-        const { revisit, function: fn } = entry.metadata
-        if (revisit !== undefined) item.resolved = { index: revisit, ...read(revisit) }
-        if (fn === "look" && entry.content && typeof entry.content === "object" &&
-            "reference" in entry.content && typeof entry.content.reference === "string") {
-          try { item.resolved = this.runtime.inspect(this, entry.content.reference, resolution) }
-          catch { item.resolved = { error: "reference unavailable" } }
-        }
+      const { revisit, redacted } = entry.metadata
+      if (entry.type === "observation" && !redacted && revisit !== undefined) {
+        item.resolved = { index: revisit, ...this.stream.read(revisit, budget) }
       }
       return item
     })
   }
 
-  attention(resolution?: Resolution, length = this.stream.length) {
+  attention(budget = { bytes: 64 << 20 }, length = this.stream.length) {
     const { attention } = this.metadata
-    return this.resolve(attention === null ? [[0, null]] : this.stream.action(attention, "updateAttention").args, resolution ?? {
-      readers: [], path: [this.address + "/attention"], budget: { bytes: 64 * 1024 * 1024 }
-    }, length)
+    return this.resolve(attention === null ? [[0, null]] : this.stream.action(attention, "updateAttention").args, budget, length)
   }
 
   private toolContext(): ToolContext {
@@ -199,7 +203,7 @@ export class AgentProcess {
       metadata: { timestamp: draft.timestamp, ...(interrupted && { interrupted: true }) } })
   }
 
-  private accept(output: ModelOutput) {
+  private accept(output: ModelOutput, boundary: number) {
     if (output.type === "usage") {
       if (this.current) {
         this.current.contextUsed = output.contextUsed
@@ -214,12 +218,12 @@ export class AgentProcess {
     if (output.type === "thoughtEnd") return this.finishThought(false)
     if (this.partial) throw Error("action before thoughtEnd")
     if (output.type === "thought") return this.thought(output.content)
-    if (output.type === "action") return this.act(output.action)
+    if (output.type === "action") return this.act(output.action, boundary)
     const call = output.type === "invalid" ? output : decodeCall(output.name, output.input)
     if (call.error !== undefined) {
       this.experience({ type: "observation", content: { error: call.error },
         metadata: { timestamp: now(), failed: true } })
-    } else this.act(call.action)
+    } else this.act(call.action, boundary)
   }
 
   private finishReaction(interrupted: boolean, error?: string) {
@@ -263,7 +267,7 @@ export class AgentProcess {
         if (!streamModel) throw Error("no adapter for " + provider)
         for await (const output of streamModel(request, signal, this.toolContext())) {
           if (signal.aborted) break
-          this.accept(output)
+          this.accept(output, index)
           if (signal.aborted) break
         }
       } catch (error) {

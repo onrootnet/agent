@@ -10,7 +10,7 @@ connections share subscriptions. the host marks its own `listen` actions with `m
 
 `POST /api/thought` and `POST /api/action` accept an optional `expectedIndex` query parameter. if the next index differs, the host returns 409 without appending or executing the request.
 
-attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries.
+attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries. in a model’s `updateAttention`, numeric indices and closed ranges must precede the current `react` marker. the open range can start at that marker or earlier, so it includes everything received during the reaction.
 
 `updatePointer` names a nonempty selection of existing indices, closed ranges and other defined pointers. names expand in place using their current definitions. cycles are rejected. `selection: null` deletes a pointer only when neither attention nor another current pointer names it. rejected updates leave the previous definition in place. metadata maps each name to its defining action index. old `point` actions replay as single-index definitions or clears without rewriting history.
 
@@ -20,11 +20,15 @@ attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named po
 {"function":"updateAttention","args":["work",[14,null]]}
 ```
 
-`/pointers/work` returns the unexpanded definition `["plan",8]`. `/stream[work]` freezes the selection as `/stream[3-5,2,8]`. moving `plan` later changes attention but not that reference.
+`/pointers/work` returns the unexpanded definition `["plan",8]`. `/stream[work]` returns the entries at indices 3, 4, 5, 2 and 8, in that order. a missing pointer returns null.
 
-a direct `look` records a result in the caller’s stream. an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners.
+a direct `look` checks access and captures the result before appending the action. the observation’s `content` holds that snapshot. anyone who can read the observation can read the snapshot, including nested snapshots, without gaining access to the original source. later changes, removal or revocation do not affect it. historical references remain unchanged and inert.
 
-`/stream[4]`, `/stream[4-9]` and `/attention` produce references. `/stream[-1]`, `/stream[-10:]` and `/stream[plan]` freeze their indices before the look is appended. a missing pointer returns null. `/attention` follows the current selection. nested resolution checks access for each reader, limits size and depth, and stops cycles. `/stream[4]/asset` requires stream access and a host asset adapter.
+an agent address gives a profile. append `/stream` for length, `/tools` or `/tools/name` for definitions, `/authority` for grants, `/subagents` for child addresses, or `/subscriptions` for listeners. `/stream[4]`, `/stream[4-9]`, `/stream[-1]` and `/stream[-10:]` return arrays of indexed entries. `/attention` returns the current selection including local revisits.
+
+stream selections and attention each have a 64 MiB budget, counting each selected or revisited line every time it occurs. direct look results are limited to 64 MiB of utf-8 json and depth 96. if adding the observation would exceed a modeled agent’s attention budget, the look fails instead of saving the snapshot.
+
+`/stream[4]/asset` requires access to the entry and a host asset adapter. it records `{name}` and `metadata.assetTarget`, not image bytes. previews of direct asset observations require current access and a matching name.
 
 an active agent with a model reacts on creation and on reactive observations. reactive observations received before the next reaction starts share that reaction. `updateModel` replaces the model or sets it to null. the runtime writes a `react` action when a reaction starts. the input ends immediately before this marker. `react` is reserved for the runtime.
 
