@@ -6,7 +6,7 @@ streams are append-only. to correct a saved experience, append a new one. histor
 
 `GET /api/tree` returns the natural agent and its descendants, including retired agents, without recording experiences. each entry gives `address`, `active`, `reacting` (a reaction is in progress) and `failed` (the last completed reaction failed).
 
-`POST /api/thought` accepts an optional `expectedIndex` query parameter. if the next index differs, the host returns 409 without appending.
+`POST /api/thought` and `POST /api/action` accept an optional `expectedIndex` query parameter. if the next index differs, the host returns 409 without appending or executing the request.
 
 attention defaults to `[[0, null]]`. `updateAttention` accepts indices, named pointers and inclusive ranges in the supplied order, including repetitions. one final `[start, null]` includes later entries.
 

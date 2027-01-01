@@ -98,7 +98,13 @@ test("local host authenticates, runs an adapter, shuts down and reopens the tree
       const body = JSON.stringify({ function: "createSubagent", args: [
         creation({ type: "artificial", id: "π", model: { provider: "mock", name: "demo" } })
       ] })
-      assert.equal((await fetch(api + "action", { headers, method: "POST", body })).status, 201)
+      const create = (index: string | number) => fetch(api + "action?expectedIndex=" + index, { headers, method: "POST", body })
+      assert.equal((await create("5&expectedIndex=5")).status, 400)
+      assert.equal((await create(4)).status, 409)
+      assert(!existsSync(join(dir, "@π")))
+      const accepted = await create(5)
+      assert.equal(accepted.status, 201)
+      assert.deepEqual(await accepted.json(), { index: 5 })
     } else {
       assert.match(output, /@me\/@π +resting/)
       assert.doesNotMatch(output, /@root\//)
