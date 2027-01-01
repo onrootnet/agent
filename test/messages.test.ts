@@ -25,6 +25,9 @@ function fallback(sender: AgentProcess, original: AgentProcess, ...hops: AgentPr
   assert.equal(sender.stream.length, index + 2)
   assert.equal(last(sender).content, "delivered")
   assert.equal(last(sender).metadata.source, source)
+  assert.equal(last(sender).metadata.deliveredTo, original.address)
+  assert.equal("via" in last(sender).metadata, false)
+  assert.equal("redirectFailed" in last(sender).metadata, false)
   assert.equal(original.stream.length, length + 1)
   assert.partialDeepStrictEqual(last(original), { type: "observation", content: "hello",
     metadata: { function: "message", source, to: original.address, redirectFailed: true } })
@@ -47,6 +50,23 @@ function fixture(t: TestContext) {
   return { dir, rt, me, a, b, c, grant }
 }
 
+test("direct receipts identify the recipient and replay alongside legacy receipts", t => {
+  const { dir, me, a } = fixture(t)
+  const index = send(me, a)
+  const receipt = last(me)
+  assert.deepEqual(receipt, { type: "observation", content: "delivered", metadata: {
+    timestamp: receipt.metadata.timestamp, function: "message", source: `@me/stream[${index}]`, deliveredTo: a.address
+  } })
+  const legacy = { type: "observation", content: "delivered", metadata: {
+    timestamp: receipt.metadata.timestamp, function: "message", source: `@me/stream[${index + 2}]`
+  } }
+  const file = join(dir, "stream", "lines.jsonl")
+  for (const row of [me.stream.read(index), legacy]) appendFileSync(file, JSON.stringify(row) + "\n")
+  const restored = new AgentRuntime().open(dir)
+  assert.deepEqual(restored.stream.read(index + 1), receipt)
+  assert.deepEqual(last(restored), legacy)
+})
+
 test("only the final recipient gets the message, with the original source and ordered route", t => {
   const { me, a, b, c } = fixture(t)
   redirect(a, b)
@@ -57,6 +77,9 @@ test("only the final recipient gets the message, with the original source and or
   assert.equal(me.stream.length, index + 2)
   assert.equal(last(me).content, "delivered")
   assert.equal(last(me).metadata.source, source)
+  assert.equal(last(me).metadata.deliveredTo, c.address)
+  assert.deepEqual(last(me).metadata.via, [a.address, b.address])
+  assert.equal("deliveredTo" in last(c).metadata, false)
   assert.equal(a.stream.length, lengths[0])
   assert.equal(b.stream.length, lengths[1])
   assert.equal(c.stream.length, lengths[2]! + 1)
@@ -67,8 +90,12 @@ test("only the final recipient gets the message, with the original source and or
   redirect(b, c, [me.address])
   send(me, a)
   assert.deepEqual(last(b).metadata.via, [a.address])
+  assert.equal(last(me).metadata.deliveredTo, b.address)
+  assert.deepEqual(last(me).metadata.via, [a.address])
   redirect(a, b, [me.address])
   send(me, a)
+  assert.equal(last(me).metadata.deliveredTo, a.address)
+  assert.equal("via" in last(me).metadata, false)
   assert.equal(last(a).content, "hello")
   assert.equal("via" in last(a).metadata, false)
   assert.equal("redirectFailed" in last(a).metadata, false)
@@ -170,6 +197,8 @@ test("an unauthorized sender or retired intended recipient rejects delivery befo
     const index = send(sender, a)
     assert.equal(sender.stream.read(index).metadata.rejected, true)
     assert.deepEqual(last(sender).content, { error })
+    assert.equal("deliveredTo" in last(sender).metadata, false)
+    assert.equal("via" in last(sender).metadata, false)
     assert.deepEqual([a, b].map(agent => agent.stream.length), lengths)
   }
   rejected(c, "permission denied")
@@ -210,6 +239,8 @@ test("a failed delivery write is not retried or redirected back", t => {
   assert.equal(me.stream.read(index).metadata.rejected, undefined)
   assert.deepEqual(last(me).content, { error: "write failed" })
   assert.equal(last(me).metadata.failed, true)
+  assert.equal("deliveredTo" in last(me).metadata, false)
+  assert.equal("via" in last(me).metadata, false)
   assert.equal(write.mock.callCount(), 1)
   assert.equal(a.stream.length, length)
 })

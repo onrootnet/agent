@@ -81,10 +81,11 @@ export class AgentProcess {
     return index
   }
 
-  result(fn: string, source: string, content: Json, failed = false, react = true) {
+  result(fn: string, source: string, content: Json, failed = false, react = true,
+    receipt?: { deliveredTo: string; via?: string[] }) {
     if (!this.active) return
     this.experience({ type: "observation", content,
-      metadata: { timestamp: now(), function: fn, source, ...(failed && { failed: true }) } }, react ? "interrupt" : "passive")
+      metadata: { timestamp: now(), function: fn, source, ...receipt, ...(failed && { failed: true }) } }, react ? "interrupt" : "passive")
   }
 
   act(input: unknown): number {

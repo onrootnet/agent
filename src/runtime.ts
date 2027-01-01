@@ -3,7 +3,7 @@ import { basename, join } from "node:path"
 import { runTool } from "./sandbox.ts"
 import { loadSecrets, toolFetch, type Secrets } from "./secrets.ts"
 import { AgentProcess } from "./agent.ts"
-import { actionSchema, now, type Tool, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
+import { actionSchema, now, reactsToResult, type Tool, type Action, type Adapters, type Experience, type Grant, type Json } from "./schema.ts"
 import { Stream, initialState, split } from "./stream.ts"
 import { TimeAgent, timeAddress, timePrefix } from "./time.ts"
 
@@ -455,7 +455,10 @@ export class AgentRuntime {
           recipient.experience({ type: "observation", content: a.args.message,
             metadata: { timestamp: now(), function: "message", source, to: a.args.to,
               ...(parent && { from: address }), ...metadata } })
-          return "delivered"
+          if (parent) return "delivered"
+          actor.result("message", source, "delivered", false, reactsToResult(a), {
+            deliveredTo: recipient.address, ...("via" in metadata && { via: metadata.via })
+          })
         }
       }
       case "look": {

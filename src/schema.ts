@@ -67,6 +67,7 @@ const metadata = z.strictObject({
   from: agentAddress.optional(),
   event: address.optional(),
   to: address.optional(),
+  deliveredTo: agentAddress.optional(),
   via: z.array(agentAddress).optional(),
   redirectFailed: z.literal(true).optional(),
   interrupted: z.literal(true).optional(),
