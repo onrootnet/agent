@@ -249,10 +249,40 @@ test("a reactive result discards the remaining items", async t => {
   assert.deepEqual(demo.stream.read(6).content, demo.resolve([2]))
 })
 
+test("codex retries within the same turn before succeeding", async t => {
+  const { directory } = fixture(t, `
+    notify("item/agentMessage/delta",{itemId:"m",delta:"partial"})
+    notify("error",{error:{message:"offline"},willRetry:true})
+    notify("error",{error:{message:"still offline"},willRetry:true})
+    reply(note("recovered"))
+    finish()
+  `)
+  const errors: unknown[] = []
+  const runtime = new AgentRuntime({ providers, onError: err => errors.push(err) })
+  t.after(() => runtime.stop())
+  const demo = runtime.create(directory, [agent()])
+  await runtime.idle()
+  assert.deepEqual(errors, [])
+  assert.equal(demo.stream.length, 4)
+  assert.equal(demo.stream.read(2).content, "recovered")
+  assert.equal(demo.stream.read(3).metadata.function, "react")
+})
+
 for (const [name, code, error] of [
   ["unconfirmed isolation", "finish()", "isolated dynamic tools"],
   ["native call", 'send({id:10,method:"item/tool/call",params:{}})', "unexpected codex request"],
-  ["provider error", 'notify("error",{error:{message:"offline"},willRetry:true})', "offline"],
+  ["provider error", 'notify("error",{error:{message:"offline"},willRetry:false}); finish()', "offline"],
+  ["unspecified retry", 'notify("error",{error:{message:"offline"}}); finish()', "offline"],
+  ["non-boolean retry", 'notify("error",{error:{message:"offline"},willRetry:"true"}); finish()', "offline"],
+  ["retry then provider failure", `
+    notify("error",{error:{message:"offline"},willRetry:true})
+    reply(note("discard"))
+    notify("error",{error:{message:"exhausted"},willRetry:false})
+    finish()
+  `, "exhausted"],
+  ["retry on another thread", 'notify("error",{threadId:"other",willRetry:true}); finish()', "unexpected codex turn"],
+  ["retry on another turn", 'notify("error",{turnId:"other",willRetry:true}); finish()', "unexpected codex turn"],
+  ["retry request", 'send({id:10,method:"error",params:{threadId,turnId,willRetry:true}}); finish()', "unexpected codex request"],
   ["incomplete turn", 'reply(note("complete")); process.exit(1)', "closed before completing"],
   ["lost connection", 'notify("item/agentMessage/delta",{itemId:"m",delta:"partial"}); process.exit(1)', "closed before completing"],
   ["failed turn", 'reply(note("discard")); notify("turn/completed",{turn:{id:turnId,status:"failed"}})', "turn failed"],

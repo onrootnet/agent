@@ -119,8 +119,12 @@ async function* run(executable: string, cwd: string, request: CodexRequest | Thr
         }
         continue
       }
-      if (method === "error") throw Error(params.error?.message || "codex model error")
       if (id !== undefined || method === "item/tool/call") throw Error("unexpected codex request: " + method)
+      if (method === "error") {
+        if (params.willRetry !== true) throw Error(params.error?.message || "codex model error")
+        if (!turnId || params.threadId !== threadId || params.turnId !== turnId) throw Error("unexpected codex turn")
+        continue
+      }
       if (!["thread/tokenUsage/updated", "item/completed", "turn/completed"].includes(method)) continue
       if (!turnId || params.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turnId) {
         throw Error("unexpected codex turn")
